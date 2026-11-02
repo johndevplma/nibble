@@ -5,7 +5,7 @@ import SwiftUI
 /// Main window: sidebar (workspaces, tree, search, Trash) + detail (editor or trash list).
 struct MainWindowView: View {
     @Bindable var model: AppModel
-    @ViewState private var actions = MainActions()
+    @State private var actions = MainActions()
 
     var body: some View {
         NavigationSplitView {
@@ -300,7 +300,7 @@ struct TreeRow: View {
     let node: TreeNode
     let model: AppModel
     let actions: MainActions
-    @ViewState private var expanded = true
+    @State private var expanded = true
 
     var body: some View {
         switch node {
@@ -415,7 +415,7 @@ struct DetailView: View {
 struct TrashView: View {
     let model: AppModel
     let actions: MainActions
-    @ViewState private var confirmEmpty = false
+    @State private var confirmEmpty = false
 
     var body: some View {
         let _ = actions.trashVersion
@@ -457,5 +457,3 @@ struct TrashView: View {
     }
 }
 
-/// The CLT-only toolchain lacks the SwiftUIMacros plugin, so `@State` (a macro in this SDK) fails; use the wrapper type.
-typealias ViewState = SwiftUI.State
