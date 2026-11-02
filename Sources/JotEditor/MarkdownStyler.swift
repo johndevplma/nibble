@@ -82,10 +82,12 @@ public final class MarkdownStyler {
         let textColor: NSColor = checked ? colors.secondaryInk : colors.ink
         let markerWidth = (theme.markerWidth * baseFont.pointSize / theme.font.pointSize).rounded()
 
-        // Indent width: each leading space is kerned so 2 spaces == one indent step.
+        // Indent width: an indent level (2 spaces) is drawn at the natural width of those two
+        // spaces in this line's font, so the indent on screen matches the characters on disk.
         let spaceW = theme.width(" ", baseFont)
-        let spaceKern = theme.indentStep / 2 - spaceW
-        var headIndent = CGFloat(parsed.indentLength) * theme.indentStep / 2
+        let indentStep = theme.indentStep(for: baseFont)
+        let spaceKern = indentStep / 2 - spaceW
+        var headIndent = CGFloat(parsed.indentLength) * indentStep / 2
         if parsed.marker != nil { headIndent += markerVisualWidth(parsed, lineNS: lineNS, font: baseFont, markerWidth: markerWidth) }
 
         let para = paragraphStyle(headIndent: headIndent, role: role)

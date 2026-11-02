@@ -164,8 +164,9 @@ public struct EditorTheme: Equatable {
     func font(bold: Bool, italic: Bool) -> (font: NSFont, needsOblique: Bool) { font(base: font, bold: bold, italic: italic) }
 
     func width(_ s: String, _ f: NSFont? = nil) -> CGFloat { (s as NSString).size(withAttributes: [.font: f ?? font]).width }
-    /// Visual width of one indent level (2 spaces).
-    var indentStep: CGFloat { (font.pointSize * 1.5).rounded() }
+    /// Visual width of one indent level: the natural width of 2 spaces in the line's font.
+    func indentStep(for lineFont: NSFont) -> CGFloat { 2 * width(" ", lineFont) }
+    var indentStep: CGFloat { indentStep(for: font) }
     /// Visual width reserved for a bullet or checkbox marker.
     var markerWidth: CGFloat { (font.pointSize * 1.55).rounded() }
     var lineHeightMultiple: CGFloat { lineHeightMultiple(for: .body) }
