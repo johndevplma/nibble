@@ -75,6 +75,9 @@ public final class NoteTextView: NSTextView {
         if mods == [.command, .option], key == "c" { controller.insertCodeBlock(); return true }
         if mods == .command, key == "'" { controller.insertQuote(); return true }
         if mods == [.command, .option, .shift], key == "c" { controller.copyBlockAtCaret(); return true }
+        if mods == [.command, .option, .shift], key == "v" { controller.paste(raw: true); return true }
+        if mods == .command, key == "k" { controller.insertLink(); return true }
+        if mods == .command, key == "l" { controller.checkboxCommand(); return true }
         if mods == [.command, .shift], key == "z" { undoManager?.redo(); return true }
         return super.performKeyEquivalent(with: event)
     }
@@ -87,6 +90,8 @@ public final class NoteTextView: NSTextView {
     @objc public func insertCodeBlock(_ sender: Any?) { controller?.insertCodeBlock() }
     @objc public func toggleQuote(_ sender: Any?) { controller?.insertQuote() }
     @objc public func copyBlock(_ sender: Any?) { controller?.copyBlockAtCaret() }
+    @objc public func insertLink(_ sender: Any?) { controller?.insertLink() }
+    @objc public func toggleCheckboxLine(_ sender: Any?) { controller?.checkboxCommand() }
 
     public override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
         if item.action == #selector(copyBlock(_:)) { return controller?.canCopyBlockAtCaret ?? false }
@@ -132,20 +137,11 @@ public final class NoteTextView: NSTextView {
     // MARK: Plain-text paste
 
     public override func paste(_ sender: Any?) { pastePlain() }
-    public override func pasteAsPlainText(_ sender: Any?) { pastePlain() }
+    /// Paste and Match Style (⌥⇧⌘V): the raw text, never turned into a link.
+    public override func pasteAsPlainText(_ sender: Any?) { controller?.paste(raw: true) }
     public override func pasteAsRichText(_ sender: Any?) { pastePlain() }
 
-    func pastePlain() {
-        guard let s = NSPasteboard.general.string(forType: .string) else { return }
-        let r = selectedRange()
-        // Into a code block: verbatim (line endings only); elsewhere tabs become indent units.
-        let clean = MarkdownEditing.sanitizePaste(s, inCode: controller?.isInCode(r.location) ?? false)
-        if shouldChangeText(in: r, replacementString: clean) {
-            textStorage?.replaceCharacters(in: r, with: clean)
-            didChangeText()
-            setSelectedRange(NSRange(location: r.location + (clean as NSString).length, length: 0))
-        }
-    }
+    func pastePlain() { controller?.paste(raw: false) }
 
     public override var readablePasteboardTypes: [NSPasteboard.PasteboardType] { [.string] }
 
@@ -153,6 +149,8 @@ public final class NoteTextView: NSTextView {
 
     public override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
+        // ⌘-click on a link opens it; a plain click just places the caret.
+        if event.modifierFlags.contains(.command), controller?.openLink(atPoint: p) == true { return }
         if controller?.handleClick(at: p) == true { return }
         super.mouseDown(with: event)
     }

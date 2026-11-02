@@ -96,6 +96,13 @@ public final class MarkdownStyler {
         [.font: theme.codeFont, .foregroundColor: theme.colors.ink, .paragraphStyle: codeParagraphStyle(.content, lastLine: false)]
     }
 
+    /// Line 0 is the title: a `---` there is title text, not a rule.
+    static func parseForDisplay(_ line: NSString, lineStart: Int) -> ParsedLine {
+        var p = MarkdownParser.parse(line)
+        if lineStart == 0, p.isRule { p = MarkdownParser.plainText(line) }
+        return p
+    }
+
     func styleLine(_ storage: NSTextStorage, ns: NSString, info: LineInfo, selection: NSRange?, blocks: [CodeBlock]) {
         let lineStart = info.range.location
         if let codeRole = CodeBlocks.role(ofLineAt: lineStart, in: blocks) {
@@ -103,9 +110,18 @@ public final class MarkdownStyler {
             return
         }
         let lineNS = ns.substring(with: info.range) as NSString
-        let parsed = MarkdownParser.parse(lineNS)
+        let parsed = Self.parseForDisplay(lineNS, lineStart: lineStart)
         let role = Self.role(parsed, lineStart: lineStart)
         let colors = theme.colors
+        if parsed.isRule {
+            // Thematic break: characters in secondary ink (hidden unless revealed), hairline drawn
+            // by the layout manager. Value = line start, so consecutive rules stay separate runs.
+            storage.setAttributes([.font: theme.font, .foregroundColor: colors.secondaryInk,
+                                   .paragraphStyle: paragraphStyle(headIndent: 0, role: .body),
+                                   .jotRule: NSNumber(value: lineStart)], range: info.enclosingRange)
+            applyHidden(storage, parsed: parsed, lineStart: lineStart, selection: selection)
+            return
+        }
         let wasCollapsed = info.enclosingRange.length > 0 && storage.attribute(.jotCollapsed, at: info.enclosingRange.location, effectiveRange: nil) != nil
 
         let baseFont = theme.font(for: role)
@@ -197,6 +213,11 @@ public final class MarkdownStyler {
             case .code:
                 storage.addAttribute(.font, value: theme.inlineCodeFont(for: baseFont), range: content)
                 storage.removeAttribute(.obliqueness, range: content)
+            case .link, .url:
+                // Accent text with a subtle underline; the `[`, `](url)` hide like other delimiters.
+                storage.addAttributes([.foregroundColor: colors.accent,
+                                       .underlineStyle: NSUnderlineStyle.single.rawValue,
+                                       .underlineColor: EditorColors.alpha(colors.accent, 0.4)], range: content)
             }
             for d in [s.openRange, s.closeRange] {
                 storage.addAttribute(.foregroundColor, value: colors.secondaryInk, range: NSRange(location: lineStart + d.location, length: d.length))
@@ -231,8 +252,9 @@ public final class MarkdownStyler {
         let blocks = CodeBlocks.find(in: ns)
         repeat {
             let info = TextLines.lineRange(in: ns, at: loc)
-            let parsed = MarkdownParser.parse(ns, line: info, blocks: blocks)
-            if !parsed.spans.isEmpty || parsed.heading != nil || parsed.quote != nil {
+            var parsed = MarkdownParser.parse(ns, line: info, blocks: blocks)
+            if info.range.location == 0, parsed.isRule { parsed = MarkdownParser.plainText(ns.substring(with: info.range) as NSString) }
+            if !parsed.spans.isEmpty || parsed.heading != nil || parsed.quote != nil || parsed.isRule {
                 let want = InlineReveal.hiddenMarkerRanges(parsed, lineStart: info.range.location, selection: selection)
                 var have: [NSRange] = []
                 storage.enumerateAttribute(.jotHidden, in: info.range) { v, r, _ in if v != nil { have.append(r) } }

@@ -302,7 +302,7 @@ public enum MarkdownEditing {
         inCode ? normalizeLineEndings(s) : sanitizePaste(s)
     }
 
-    static func normalizeLineEndings(_ s: String) -> String {
+    public static func normalizeLineEndings(_ s: String) -> String {
         s.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
     }
 
@@ -381,5 +381,103 @@ public enum MarkdownEditing {
             }
         }
         return EditResult(edits: edits, selection: mapSelection(selection, through: edits))
+    }
+
+    // MARK: Links
+
+    /// ⌘K. A selection on one line → `[selection]()` with the caret between the parens; no
+    /// selection → `[]()` with the caret inside the brackets. Nil in code or across lines.
+    public static func insertLink(in ns: NSString, selection: NSRange) -> EditResult? {
+        let info = TextLines.lineRange(in: ns, at: selection.location)
+        var sel = selection
+        // A whole-line selection (triple click) includes the line break: link just the content.
+        if NSMaxRange(sel) > NSMaxRange(info.range), NSMaxRange(sel) <= NSMaxRange(info.enclosingRange) {
+            sel.length = NSMaxRange(info.range) - sel.location
+        }
+        guard NSMaxRange(sel) <= NSMaxRange(info.range),
+              CodeBlocks.role(ofLineAt: info.range.location, in: CodeBlocks.find(in: ns)) == nil,
+              !inInlineCode(ns, line: info, range: sel) else { return nil }
+        if sel.length == 0 {
+            return EditResult(edits: [TextEdit(range: sel, replacement: "[]()")], selection: NSRange(location: sel.location + 1, length: 0))
+        }
+        let edits = [TextEdit(range: NSRange(location: sel.location, length: 0), replacement: "["),
+                     TextEdit(range: NSRange(location: NSMaxRange(sel), length: 0), replacement: "]()")]
+        return EditResult(edits: edits, selection: NSRange(location: NSMaxRange(sel) + 3, length: 0))
+    }
+
+    /// Whether `range` (absolute) touches an inline code span on `line`.
+    static func inInlineCode(_ ns: NSString, line: LineInfo, range: NSRange) -> Bool {
+        let p = MarkdownParser.parse(ns.substring(with: line.range) as NSString)
+        let rel = NSRange(location: range.location - line.range.location, length: range.length)
+        return p.spans.contains { $0.style == .code && $0.range.location < NSMaxRange(rel) + (rel.length == 0 ? 1 : 0) && NSMaxRange($0.range) > rel.location }
+    }
+
+    /// The pasted string when it is exactly one http(s) URL (surrounding whitespace trimmed).
+    public static func pastedLinkURL(_ s: String) -> String? {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.hasPrefix("http://") || t.hasPrefix("https://"), t.count > 8,
+              t.rangeOfCharacter(from: .whitespacesAndNewlines) == nil, URL(string: t)?.host != nil else { return nil }
+        return t
+    }
+
+    /// Paste-to-link: a non-empty single-line selection (not in code) + a pasted URL → `[selection](url)`.
+    /// When the selection is exactly the text of an existing `[text](url)` link, its url is replaced.
+    /// Nil → paste normally.
+    public static func pasteLink(in ns: NSString, selection: NSRange, pasted: String) -> EditResult? {
+        guard selection.length > 0, let url = pastedLinkURL(pasted) else { return nil }
+        let info = TextLines.lineRange(in: ns, at: selection.location)
+        guard NSMaxRange(selection) <= NSMaxRange(info.range),
+              CodeBlocks.role(ofLineAt: info.range.location, in: CodeBlocks.find(in: ns)) == nil,
+              !inInlineCode(ns, line: info, range: selection) else { return nil }
+        let p = MarkdownParser.parse(ns.substring(with: info.range) as NSString)
+        let rel = NSRange(location: selection.location - info.range.location, length: selection.length)
+        if let link = p.spans.first(where: { $0.style == .link && NSEqualRanges($0.contentRange, rel) }), let u = link.url {
+            let edits = [TextEdit(range: NSRange(location: info.range.location + u.location, length: u.length), replacement: url)]
+            return EditResult(edits: edits, selection: selection)
+        }
+        let close = "](" + url + ")"
+        let edits = [TextEdit(range: NSRange(location: selection.location, length: 0), replacement: "["),
+                     TextEdit(range: NSRange(location: NSMaxRange(selection), length: 0), replacement: close)]
+        return EditResult(edits: edits, selection: NSRange(location: NSMaxRange(selection) + 1 + (close as NSString).length, length: 0))
+    }
+
+    // MARK: Checkbox command (⌘L)
+
+    /// ⌘L on the caret line / selected lines (not the title, not code). Plain and blank lines get
+    /// `- [ ] ` after their indent, bullets become checkboxes; numbered items, headings, quotes and
+    /// rules are left alone. When every affected line is already a checkbox they toggle (like a
+    /// click); a mix becomes all checkboxes. `checked` = marker starts (after the edit) that were
+    /// just checked, for the check animation. Nil when no line qualifies.
+    public static func checkboxCommand(in ns: NSString, selection: NSRange) -> (result: EditResult, checked: [Int])? {
+        let blocks = CodeBlocks.find(in: ns)
+        let lines = selectedLines(in: ns, selection: selection).filter {
+            $0.range.location > 0 && CodeBlocks.role(ofLineAt: $0.range.location, in: blocks) == nil
+        }
+        let items: [(LineInfo, ParsedLine)] = lines.compactMap { l in
+            let p = MarkdownParser.parse(ns.substring(with: l.range) as NSString)
+            if p.isHeading || p.isQuote || p.isRule { return nil }
+            if let m = p.marker, case .numbered = m.kind { return nil }
+            return (l, p)
+        }
+        guard !items.isEmpty else { return nil }
+        var edits: [TextEdit] = []
+        var checkedStarts: [Int] = []
+        let allBoxes = items.allSatisfy { $0.1.marker?.kind.isCheckbox == true }
+        for (l, p) in items {
+            if allBoxes {
+                guard let m = p.marker, case .checkbox(let c) = m.kind else { continue }
+                let r = NSRange(location: l.range.location + m.range.location, length: m.range.length)
+                edits.append(TextEdit(range: r, replacement: c ? "- [ ] " : "- [x] "))
+                if !c { checkedStarts.append(r.location) }
+            } else if let m = p.marker {
+                guard m.kind == .bullet else { continue }
+                edits.append(TextEdit(range: NSRange(location: l.range.location + m.range.location, length: m.range.length), replacement: "- [ ] "))
+            } else {
+                edits.append(TextEdit(range: NSRange(location: l.range.location + p.indentLength, length: 0), replacement: "- [ ] "))
+            }
+        }
+        guard !edits.isEmpty else { return nil }
+        let checked = checkedStarts.map { mapPosition($0, through: edits) }
+        return (EditResult(edits: edits, selection: mapSelection(selection, through: edits)), checked)
     }
 }

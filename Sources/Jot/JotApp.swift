@@ -25,6 +25,10 @@ struct JotApp: App {
                     .keyboardShortcut("i")
                 Button("Strikethrough") { NSApp.sendAction(#selector(NoteTextViewActions.toggleStrikethrough(_:)), to: nil, from: nil) }
                     .keyboardShortcut("x", modifiers: [.command, .shift])
+                Button("Link") { NSApp.sendAction(#selector(NoteTextViewActions.insertLink(_:)), to: nil, from: nil) }
+                    .keyboardShortcut("k")
+                Button("Checkbox") { NSApp.sendAction(#selector(NoteTextViewActions.toggleCheckboxLine(_:)), to: nil, from: nil) }
+                    .keyboardShortcut("l")
                 Divider()
                 Button("Code Block") { NSApp.sendAction(#selector(NoteTextViewActions.insertCodeBlock(_:)), to: nil, from: nil) }
                     .keyboardShortcut("c", modifiers: [.command, .option])
@@ -79,4 +83,6 @@ struct FocusModeCommand: View {
     func insertCodeBlock(_ sender: Any?)
     func toggleQuote(_ sender: Any?)
     func copyBlock(_ sender: Any?)
+    func insertLink(_ sender: Any?)
+    func toggleCheckboxLine(_ sender: Any?)
 }

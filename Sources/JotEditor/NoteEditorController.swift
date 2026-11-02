@@ -300,6 +300,68 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         apply(r, actionName: "Quote")
     }
 
+    /// Format → Link (⌘K).
+    public func insertLink() {
+        guard textView.isEditable, !textView.hasMarkedText() else { return }
+        guard let r = MarkdownEditing.insertLink(in: storage.string as NSString, selection: textView.selectedRange()) else { NSSound.beep(); return }
+        apply(r, actionName: "Link")
+    }
+
+    /// Format → Checkbox (⌘L): see `MarkdownEditing.checkboxCommand`. Newly checked boxes animate
+    /// like a click (skipped under Reduce Motion).
+    public func checkboxCommand() {
+        guard textView.isEditable, !textView.hasMarkedText() else { return }
+        guard let (r, checked) = MarkdownEditing.checkboxCommand(in: storage.string as NSString, selection: textView.selectedRange()) else { NSSound.beep(); return }
+        apply(r, actionName: "Checkbox")
+        for loc in checked { startCheckAnimation(at: loc) }
+    }
+
+    /// Paste. `raw` (Paste and Match Style): the text as is (line endings normalized). Otherwise a
+    /// URL over a one-line selection makes a link; in code the text is verbatim; elsewhere tabs
+    /// become indent units.
+    public func paste(raw: Bool) {
+        guard textView.isEditable, let s = NSPasteboard.general.string(forType: .string) else { return }
+        let ns = storage.string as NSString
+        let sel = textView.selectedRange()
+        if !raw, let r = MarkdownEditing.pasteLink(in: ns, selection: sel, pasted: s) {
+            apply(r, actionName: "Paste")
+            return
+        }
+        let clean = raw ? MarkdownEditing.normalizeLineEndings(s) : MarkdownEditing.sanitizePaste(s, inCode: isInCode(sel.location))
+        apply(EditResult(edits: [TextEdit(range: sel, replacement: clean)],
+                         selection: NSRange(location: sel.location + (clean as NSString).length, length: 0)), actionName: "Paste")
+        textView.scrollRangeToVisible(textView.selectedRange())
+    }
+
+    // MARK: Links
+
+    /// Opens a URL (⌘-click). Tests replace it.
+    public var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
+
+    /// The link under `point` (view coordinates): only when the point is on the link's visible text.
+    func link(atPoint point: NSPoint) -> (text: NSRange, url: URL)? {
+        guard storage.length > 0, let container = textView.textContainer else { return nil }
+        let origin = textView.textContainerOrigin
+        let cp = NSPoint(x: point.x - origin.x, y: point.y - origin.y)
+        let g = layout.glyphIndex(for: cp, in: container)
+        let ci = layout.characterIndexForGlyph(at: g)
+        guard let l = MarkdownLinks.link(at: ci, in: storage.string as NSString) else { return nil }
+        let tg = layout.glyphRange(forCharacterRange: l.text, actualCharacterRange: nil)
+        var found = false
+        layout.enumerateEnclosingRects(forGlyphRange: tg, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container) { r, stop in
+            if r.contains(cp) { found = true; stop.pointee = true }
+        }
+        guard found, let url = MarkdownLinks.openableURL(l.url) else { return nil }
+        return (l.text, url)
+    }
+
+    /// ⌘-click: opens the link under the point. False when there's no openable link there.
+    func openLink(atPoint point: NSPoint) -> Bool {
+        guard let l = link(atPoint: point) else { return false }
+        openURL(l.url)
+        return true
+    }
+
     func updateTypingAttributes() {
         let sel = textView.selectedRange()
         textView.typingAttributes = isInCode(sel.location) ? styler.codeTypingAttributes() : baseTypingAttributes

@@ -1,4 +1,5 @@
 import AppKit
+import JotCore
 
 /// TextKit 1 layout manager. Hidden inline delimiters and folded lines become null glyphs;
 /// fully folded lines get zero-height fragments. Bullets, checkboxes and disclosure
@@ -36,11 +37,14 @@ final class JotLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         for i in 0..<glyphRange.length {
             let ci = charIndexes[i]
             if ci >= runEnd {
-                var r1 = NSRange(), r2 = NSRange()
+                var r1 = NSRange(), r2 = NSRange(), r3 = NSRange()
                 let h = storage.attribute(.jotHidden, at: ci, effectiveRange: &r1) != nil
                 let f = storage.attribute(.jotFolded, at: ci, effectiveRange: &r2) != nil
-                runHidden = h || f
-                runEnd = min(NSMaxRange(r1), NSMaxRange(r2))
+                // A hidden rule (`---`) keeps real glyphs so its line keeps its own fragment; they
+                // are skipped when drawing instead (see drawGlyphs).
+                let rule = storage.attribute(.jotRule, at: ci, effectiveRange: &r3) != nil
+                runHidden = (h && !rule) || f
+                runEnd = min(NSMaxRange(r1), NSMaxRange(r2), NSMaxRange(r3))
             }
             if runHidden {
                 if newProps == nil { newProps = Array(UnsafeBufferPointer(start: props, count: glyphRange.length)) }
@@ -94,7 +98,42 @@ final class JotLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                 }
             }
         }
+        if let storage = textStorage, storage.length > 0 {
+            let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+            storage.enumerateAttribute(.jotRule, in: chars) { v, r, _ in
+                guard v != nil, storage.attribute(.jotFolded, at: r.location, effectiveRange: nil) == nil else { return }
+                ruleInk().setFill()
+                ruleRect(forLineAt: r.location, origin: origin).fill()
+            }
+        }
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+    }
+
+    func ruleInk() -> NSColor { increaseContrast ? colors.secondaryInk : colors.ruleInk }
+
+    /// The hairline of the rule line starting at `lineStart` (view coordinates): one device pixel
+    /// across the text column, centered on the line (without its paragraph spacing).
+    func ruleRect(forLineAt lineStart: Int, origin: NSPoint) -> NSRect {
+        guard let storage = textStorage else { return .zero }
+        let line = (storage.string as NSString).lineRange(for: NSRange(location: lineStart, length: 0))
+        // Hidden rule glyphs stay real glyphs (only their drawing is skipped), so the line keeps its fragment.
+        let g = glyphRange(forCharacterRange: line, actualCharacterRange: nil)
+        guard g.length > 0 else { return .zero }
+        let frag = lineFragmentRect(forGlyphAt: NSMaxRange(g) - 1, effectiveRange: nil)
+        let spacing = (storage.attribute(.paragraphStyle, at: lineStart, effectiveRange: nil) as? NSParagraphStyle)?.paragraphSpacing ?? 0
+        let scale = textContainers.first?.textView?.window?.backingScaleFactor ?? 2
+        let px = 1 / scale
+        let midY = origin.y + frag.minY + (frag.height - spacing) / 2
+        let y = (midY * scale).rounded(.down) / scale
+        let col = columnRect(origin: origin)
+        var minX = col.minX
+        // Revealed (caret on the line): the characters show, so the hairline starts after them.
+        let text = TextLines.lineRange(in: storage.string as NSString, at: lineStart).range
+        if text.length > 0, storage.attribute(.jotHidden, at: lineStart, effectiveRange: nil) == nil, let c = textContainers.first {
+            let tg = glyphRange(forCharacterRange: text, actualCharacterRange: nil)
+            minX = min(col.maxX, origin.x + boundingRect(forGlyphRange: tg, in: c).maxX + 8)
+        }
+        return NSRect(x: minX, y: y, width: col.maxX - minX, height: px)
     }
 
     /// The text column in view coordinates (x range only meaningful).
@@ -176,9 +215,26 @@ final class JotLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     // MARK: Decorations
 
     override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
-        super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
-        guard let storage = textStorage, let container = textContainers.first else { return }
+        guard let storage = textStorage, let container = textContainers.first else {
+            super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin); return
+        }
         let charRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        // Skip the glyphs of hidden rules; draw everything else.
+        var skip: [NSRange] = []
+        storage.enumerateAttribute(.jotRule, in: charRange) { v, r, _ in
+            guard v != nil else { return }
+            storage.enumerateAttribute(.jotHidden, in: r) { h, hr, _ in
+                if h != nil { skip.append(glyphRange(forCharacterRange: hr, actualCharacterRange: nil)) }
+            }
+        }
+        var loc = glyphsToShow.location
+        let end = NSMaxRange(glyphsToShow)
+        for g in skip.sorted(by: { $0.location < $1.location }) {
+            let stop = min(g.location, end)
+            if stop > loc { super.drawGlyphs(forGlyphRange: NSRange(location: loc, length: stop - loc), at: origin) }
+            loc = max(loc, NSMaxRange(g))
+        }
+        if loc < end { super.drawGlyphs(forGlyphRange: NSRange(location: loc, length: end - loc), at: origin) }
         let ns = storage.string as NSString
         storage.enumerateAttribute(.jotMarker, in: charRange) { value, clipped, _ in
             guard let raw = value as? Int, let deco = MarkerDecoration(rawValue: raw) else { return }

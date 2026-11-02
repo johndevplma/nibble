@@ -25,8 +25,8 @@ public enum NoteScope: Hashable, Sendable {
 }
 
 public enum NoteListing {
-    /// Plain-text preview line: skips the title line, blank lines and code fence lines (```` ``` ````);
-    /// strips list, checkbox, heading, quote and inline markers.
+    /// Plain-text preview line: skips the title line, blank lines, rules and code fence lines
+    /// (```` ``` ````); strips list, checkbox, heading, quote and inline markers (a link keeps its text).
     public static func snippet(of text: String, maxLength: Int = 140) -> String {
         var first = true
         for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -41,6 +41,7 @@ public enum NoteListing {
     /// One line with Markdown markers removed.
     public static func plain(_ line: String) -> String {
         let p = MarkdownParser.parse(line)
+        guard !p.isRule else { return "" }
         let ns = line as NSString
         let start = p.contentStart
         guard start < ns.length else { return "" }
@@ -80,7 +81,7 @@ public enum NoteListing {
         var first = true
         for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
             defer { first = false }
-            if first { continue }
+            if first || raw.hasPrefix("```") { continue }
             let line = plain(String(raw))
             guard let r = matches(of: query, in: line).first else { continue }
             let ns = line as NSString
