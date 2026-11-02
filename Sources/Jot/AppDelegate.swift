@@ -64,9 +64,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidResignActive(_ notification: Notification) {
         guard accessoryPending else { return }
-        accessoryPending = false
-        if mainWindow?.isVisible != true { NSApp.setActivationPolicy(.accessory) }
+        // Let the newly active app finish taking over the menu bar first; switching in the same
+        // moment still makes the menu bar slide. If Jot is active again by then (popover, window),
+        // stay pending and try on the next resign.
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.accessoryDelay) { [self] in
+            guard accessoryPending, !NSApp.isActive else { return }
+            accessoryPending = false
+            if mainWindow?.isVisible != true { NSApp.setActivationPolicy(.accessory) }
+        }
     }
+
+    static let accessoryDelay: TimeInterval = 0.6
 
     // MARK: Main window + activation policy (Dock icon only while it is open)
 
