@@ -393,6 +393,21 @@ import Testing
         #expect(a == b)
     }
 
+    @Test func longQuoteLineWrapsBeforeChip() {
+        let (c, _) = makeEditor("T\n> " + String(repeating: "word ", count: 40) + "\n> two\nplain")
+        let t = c.copyTarget(at: c.offset(of: "word"))!
+        let chip = c.copyButtonRect(for: t)
+        let first = c.layout.glyphRange(forCharacterRange: NSRange(location: c.offset(of: "word"), length: 1), actualCharacterRange: nil)
+        var line = NSRange()
+        _ = c.layout.lineFragmentRect(forGlyphAt: first.location, effectiveRange: &line)
+        #expect(line.length < t.range.length)                               // the quote did wrap
+        // Last letter on the first line (the used rect counts the trailing space hanging past the wrap).
+        let chars = c.layout.characterRange(forGlyphRange: line, actualGlyphRange: nil)
+        let lastLetter = (c.string as NSString).rangeOfCharacter(from: CharacterSet.whitespaces.inverted, options: .backwards, range: chars)
+        let ink = c.layout.boundingRect(forGlyphRange: c.layout.glyphRange(forCharacterRange: lastLetter, actualCharacterRange: nil), in: c.textView.textContainer!)
+        #expect(c.textView.textContainerOrigin.x + ink.maxX <= chip.minX - EditorTheme.copyChipGap)
+    }
+
     @Test func copiedStateSwitchesSymbol() {
         let (c, _) = makeEditor(text)
         let lm = c.layout
