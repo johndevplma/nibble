@@ -495,6 +495,7 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
     /// link while ⌘ is held; nil = the text view's normal cursor (I-beam).
     func cursor(at point: NSPoint, modifiers: NSEvent.ModifierFlags) -> NSCursor? {
         if isOnCopyButton(point) || truncationFooter(at: point) != nil { return .pointingHand }
+        if checkboxHitRects().contains(where: { $0.contains(point) }) { return .pointingHand }
         if modifiers.contains(.command), link(atPoint: point) != nil { return .pointingHand }
         return nil
     }
@@ -544,10 +545,44 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
             guard let self else { return }
             self.toolTipsScheduled = false
             self.textView.setLinkToolTips(self.linkToolTips())
+            // Checkbox / chip / footer cursor rects move with scrolling and edits.
+            self.textView.window?.invalidateCursorRects(for: self.textView)
         }
     }
 
     @objc func visibleRectChanged() { scheduleLinkToolTips() }
+
+    // MARK: Checkbox cursor
+
+    /// Click target (view coordinates) of the checkbox whose marker characters are `marker`: the
+    /// marker's glyphs, 2 pt larger all round. Clicks and the pointing-hand cursor use the same rect.
+    func checkboxHitRect(_ marker: NSRange) -> NSRect {
+        guard let container = textView.textContainer else { return .zero }
+        let mg = layout.glyphRange(forCharacterRange: marker, actualCharacterRange: nil)
+        var rect = layout.boundingRect(forGlyphRange: mg, in: container)
+        rect.origin.x += textView.textContainerOrigin.x; rect.origin.y += textView.textContainerOrigin.y
+        return rect.insetBy(dx: -2, dy: -2)
+    }
+
+    /// Hit rects of the checkboxes on the visible lines (not hidden by a fold or truncation).
+    func checkboxHitRects() -> [NSRect] { visibleCheckboxes().map(\.rect) }
+
+    /// The visible checkboxes: hit rect and marker start.
+    func visibleCheckboxes() -> [(rect: NSRect, marker: Int)] {
+        guard storage.length > 0, let container = textView.textContainer else { return [] }
+        let origin = textView.textContainerOrigin
+        var visible = textView.visibleRect
+        if visible.isEmpty { visible = textView.bounds }
+        let gr = layout.glyphRange(forBoundingRect: visible.offsetBy(dx: -origin.x, dy: -origin.y), in: container)
+        let chars = layout.characterRange(forGlyphRange: gr, actualGlyphRange: nil)
+        var out: [(NSRect, Int)] = []
+        storage.enumerateAttribute(.jotMarker, in: chars) { v, r, _ in
+            guard let raw = v as? Int, let deco = MarkerDecoration(rawValue: raw), deco != .bullet,
+                  hiddenRun(at: r.location) == nil else { return }
+            out.append((checkboxHitRect(r), r.location))
+        }
+        return out
+    }
 
     /// ⌘-click: opens the link under the point. False when there's no openable link there.
     func openLink(atPoint point: NSPoint) -> Bool {
@@ -727,6 +762,11 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         }
         // "Show N more lines" / "Show less" footer of a long block.
         if let b = truncationFooter(at: point) { toggleTruncation(b); return true }
+        // Checkbox: the same rect that shows the pointing hand.
+        if textView.isEditable, let box = visibleCheckboxes().first(where: { $0.rect.contains(point) }) {
+            toggleCheckbox(lineAt: box.marker)
+            return true
+        }
         let origin = textView.textContainerOrigin
         let cp = NSPoint(x: point.x - origin.x, y: point.y - origin.y)
         let g = layout.glyphIndex(for: cp, in: container)
@@ -751,16 +791,6 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         if storage.attribute(.jotFoldable, at: markerStart, effectiveRange: nil) != nil {
             let r = layout.foldControlRect(atCharacter: markerStart, origin: origin).insetBy(dx: -4, dy: -4)
             if r.contains(point) { toggleCollapse(lineAt: line); return true }
-        }
-        // Checkbox.
-        if m.kind.isCheckbox {
-            let mg = layout.glyphRange(forCharacterRange: NSRange(location: markerStart, length: m.range.length), actualCharacterRange: nil)
-            var rect = layout.boundingRect(forGlyphRange: mg, in: container)
-            rect.origin.x += origin.x; rect.origin.y += origin.y
-            if rect.insetBy(dx: -2, dy: -2).contains(point) {
-                toggleCheckbox(lineAt: markerStart)
-                return true
-            }
         }
         return false
     }
@@ -1104,6 +1134,7 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
 
     func addControlCursorRects() {
         let origin = textView.textContainerOrigin
+        for r in checkboxHitRects() { textView.addCursorRect(r, cursor: .pointingHand) }
         for b in styler.longBlocks(storage) {
             let line = styler.isTruncated(storage, b) ? b.visibleLast : b.last
             textView.addCursorRect(layout.truncationFooterRect(forLineAt: line.range.location, origin: origin), cursor: .pointingHand)
