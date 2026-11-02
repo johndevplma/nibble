@@ -36,7 +36,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         statusController = StatusItemController(model: model)
         installKeyMonitor()
-        showMainWindow()
+        // Opened at login: stay in the menu bar (no window, no Dock icon) unless there's no
+        // workspace yet and the first-run window is needed.
+        if LoginItem.launchedAtLogin, !model.store.workspaces.isEmpty {
+            NSApp.setActivationPolicy(.accessory)
+        } else {
+            showMainWindow()
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

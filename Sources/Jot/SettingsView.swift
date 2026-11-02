@@ -79,7 +79,25 @@ private struct GeneralSettings: View {
                 .pickerStyle(.segmented)
                 .accessibilityHint("Auto follows your Mac’s appearance.")
             }
+            Section {
+                Toggle("Open at Login", isOn: Binding(get: { model.loginItem.isEnabled },
+                                                      set: { model.loginItem.setEnabled($0) }))
+                if model.loginItem.needsApproval {
+                    LabeledContent("Allow Jot in Login Items to finish turning this on.") {
+                        Button("Open Login Items…") { model.loginItem.openSystemSettings() }
+                    }
+                    .font(.callout)
+                }
+                if let error = model.loginItem.error {
+                    Text(error).font(.callout).foregroundStyle(.red)
+                }
+            } header: {
+                Text("Startup")
+            } footer: {
+                Text("Jot starts in the menu bar, ready for a quick note.")
+            }
         }
+        .onAppear { model.loginItem.refresh() }
         .formStyle(.grouped)
         .fixedSize(horizontal: false, vertical: true)
     }
