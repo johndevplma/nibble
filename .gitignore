@@ -4,3 +4,4 @@ progress/
 *.xcodeproj/
 .DS_Store
 .swiftpm/
+build-impl/

@@ -1,0 +1,91 @@
+import AppKit
+import JotCore
+import SwiftUI
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    let model: AppModel
+    private var mainWindow: NSWindow?
+    private var keyMonitor: Any?
+
+    override init() {
+        // JOT_DEFAULTS_SUITE lets test runs use a throwaway preferences domain.
+        let suite = ProcessInfo.processInfo.environment["JOT_DEFAULTS_SUITE"]
+        let defaults = suite.flatMap { UserDefaults(suiteName: $0) } ?? .standard
+        model = AppModel(store: NoteStore(defaults: defaults), fonts: FontSettings(defaults: defaults))
+        super.init()
+        model.showMainWindow = { [weak self] in self?.showMainWindow() }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Test hook: JOT_FIXTURE_WORKSPACES=/path/a:/path/b adds fixture workspaces (used for runtime checks).
+        if let list = ProcessInfo.processInfo.environment["JOT_FIXTURE_WORKSPACES"] {
+            for p in list.split(separator: ":") { model.store.addWorkspace(url: URL(fileURLWithPath: String(p))) }
+        }
+        installKeyMonitor()
+        showMainWindow()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showMainWindow()
+        return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        model.store.flushAll()
+    }
+
+    func applicationWillResignActive(_ notification: Notification) {
+        model.store.flushAll()
+    }
+
+    // MARK: Main window + activation policy (Dock icon only while it is open)
+
+    func showMainWindow() {
+        if mainWindow == nil {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 620),
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                             backing: .buffered, defer: false)
+            w.title = "Jot"
+            w.isReleasedWhenClosed = false
+            w.delegate = self
+            let host = NSHostingController(rootView: MainWindowView(model: model))
+            host.sizingOptions = []   // don't shrink the window to SwiftUI's fitting size
+            w.contentViewController = host
+            w.setContentSize(NSSize(width: 920, height: 620))
+            w.contentMinSize = NSSize(width: 560, height: 360)
+            if !w.setFrameUsingName("JotMainWindow") || w.frame.width < 560 || w.frame.height < 360 {
+                w.setContentSize(NSSize(width: 920, height: 620))
+                w.center()
+            }
+            w.setFrameAutosaveName("JotMainWindow")
+            mainWindow = w
+        }
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate()
+        mainWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === mainWindow else { return }
+        if let d = model.selectedDocument { model.store.flush(d) }
+        // Menu-bar only once the main window is gone.
+        DispatchQueue.main.async { NSApp.setActivationPolicy(.accessory) }
+    }
+
+    // MARK: ⌘1–⌘9 workspace switching (main window and popover)
+
+    private func installKeyMonitor() {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
+            guard mods == .command, let ch = event.charactersIgnoringModifiers, let n = Int(ch), (1...9).contains(n) else { return event }
+            let inMain = event.window === self.mainWindow
+            guard inMain else { return event }
+            self.model.store.selectWorkspace(atIndex: n - 1)
+            return nil
+        }
+    }
+}
