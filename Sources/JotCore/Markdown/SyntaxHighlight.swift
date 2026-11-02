@@ -79,7 +79,7 @@ public enum SyntaxHighlight {
 
     static let aliases: [String: CodeLanguage] = {
         var m: [String: CodeLanguage] = [:]
-        for (names, l) in [(["swift"], swift), (["javascript", "js", "jsx", "mjs", "cjs"], javascript),
+        for (names, l) in [(["swift"], swift), (["javascript", "js", "jsx", "mjs", "cjs", "gs", "gas", "appsscript", "apps-script", "google-apps-script"], javascript),
                            (["typescript", "ts", "tsx"], typescript), (["python", "py", "python3"], python),
                            (["bash", "sh", "zsh", "shell", "console"], shell), (["json", "jsonc"], json),
                            (["go", "golang"], go), (["rust", "rs"], rust), (["java"], java), (["kotlin", "kt", "kts"], kotlin),

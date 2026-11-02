@@ -66,3 +66,11 @@ private func block(_ lang: String, _ body: String) -> String { "T\n```\(lang)\n\
         #expect(t == ["comment:/* open\nlet x"])
     }
 }
+
+@Suite struct AppsScriptAliasTests {
+    @Test func appsScriptNamesHighlightAsJavaScript() {
+        for info in ["gs", "GAS", "appsscript", "apps-script", "google-apps-script"] {
+            #expect(SyntaxHighlight.language(for: info)?.name == "javascript")
+        }
+    }
+}
