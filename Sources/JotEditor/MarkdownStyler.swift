@@ -689,18 +689,22 @@ public final class MarkdownStyler {
             storage.endEditing()
             for r in have + want { Self.invalidateGlyphs(storage, NSRange(location: max(0, r.location - 1), length: r.length + 2)) }
         }
-        var current: [Int: Int] = [:]
-        storage.enumerateAttribute(.jotTruncFooter, in: NSRange(location: 0, length: storage.length)) { v, r, _ in
-            if let n = v as? NSNumber { current[r.location] = n.intValue }
-        }
-        guard current != footers else { return changed }
         let ns = storage.string as NSString
+        // A footer run must cover exactly its line: a line break typed at the end of a footer line
+        // inherits the attribute, and the run then spills onto the new line (footer drawn below it).
+        var current: [Int: Int] = [:]
+        var stale: [NSRange] = []
+        storage.enumerateAttribute(.jotTruncFooter, in: NSRange(location: 0, length: storage.length)) { v, r, _ in
+            guard let n = v as? NSNumber else { return }
+            if r == TextLines.lineRange(in: ns, at: r.location).enclosingRange { current[r.location] = n.intValue } else { stale.append(r) }
+        }
+        guard current != footers || !stale.isEmpty else { return changed }
         // Lines losing or changing a footer: drop it and restyle (resets their spacing; style()
         // keeps footers it finds), then add the new ones.
-        for (line, value) in current where footers[line] != value {
-            let info = TextLines.lineRange(in: ns, at: line)
-            storage.removeAttribute(.jotTruncFooter, range: info.enclosingRange)
-            style(storage, lineRange: info.range, selection: selection)
+        let dropped = current.filter { footers[$0.key] != $0.value }.map { TextLines.lineRange(in: ns, at: $0.key).enclosingRange }
+        for r in dropped + stale {
+            storage.removeAttribute(.jotTruncFooter, range: r)
+            style(storage, lineRange: r, selection: selection)
         }
         for (line, value) in footers where current[line] != value {
             let info = TextLines.lineRange(in: ns, at: line)
