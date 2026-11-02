@@ -9,6 +9,7 @@ import SwiftUI
 final class AppModel {
     let store: NoteStore
     let settings: AppSettings
+    let loginItem = LoginItem()
 
     /// Note open in the main window (identity survives renames; `url` updates).
     var selectedDocument: NoteDocument?
