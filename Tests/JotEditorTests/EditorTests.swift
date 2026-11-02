@@ -236,4 +236,19 @@ extension NoteEditorController {
         c.layout.ensureLayout(for: c.textView.textContainer!)
         #expect(c.checkboxHitRects().isEmpty)
     }
+
+    @Test func pointingHandOverChevronsAndSameClickArea() {
+        let (c, _) = makeEditor("T\n## H\nbody\n- a\n  - b\n## Empty")
+        c.layout.ensureLayout(for: c.textView.textContainer!)
+        let chevrons = c.visibleChevrons()
+        #expect(chevrons.count == 3)                       // ## H, - a, ## Empty (dimmed but clickable)
+        for ch in chevrons {
+            #expect(c.cursor(at: NSPoint(x: ch.rect.midX, y: ch.rect.midY), modifiers: []) == .pointingHand)
+        }
+        let h = chevrons[0].rect
+        #expect(c.cursor(at: NSPoint(x: h.maxX + 0.5, y: h.midY), modifiers: []) == nil)   // just outside
+        #expect(c.handleClick(at: NSPoint(x: h.minX + 0.5, y: h.minY + 0.5)))              // corner of the hand area
+        #expect(c.collapsedLines == [CollapsedLine(line: 1, text: "## H")])
+        #expect(c.visibleChevrons().count == 2)            // - a is now hidden inside ## H
+    }
 }
