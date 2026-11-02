@@ -115,6 +115,7 @@ private func run(_ r: EditResult?, _ ns: NSString) -> String {
     @Test func caretInserts() { #expect(t(.italic, "a |") == "a *|*") }
     @Test func caretInsideRemoves() { #expect(t(.strikethrough, "~~a|b~~") == "a|b") }
     @Test func italicInsideBold() { #expect(t(.italic, "**«x»**") == "***«x»***") }
+    @Test func wholeLineSelection() { #expect(t(.bold, "«ab\n»c") == "**«ab»**\nc") }
     @Test func multiLineNoop() { #expect(t(.bold, "«a\nb»") == "nil") }
 }
 

@@ -79,7 +79,6 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = true
         scrollView.backgroundColor = .textBackgroundColor
-        scrollView.automaticallyAdjustsContentInsets = false
         scrollView.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(scrollFrameChanged), name: NSView.frameDidChangeNotification, object: scrollView)
         updateScrollPastEnd()
@@ -268,6 +267,16 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
             textView.setSelectedRange(NSRange(location: max(0, f.location - 1), length: 0))
         }
         notifyCollapsedIfChanged()
+        redisplayAfterFoldChange()
+    }
+
+    /// Line positions below a fold change move; refresh layout, selection highlight and drawing.
+    func redisplayAfterFoldChange() {
+        let all = NSRange(location: 0, length: storage.length)
+        layout.invalidateLayout(forCharacterRange: all, actualCharacterRange: nil)
+        layout.invalidateDisplay(forCharacterRange: all)
+        textView.setSelectedRange(textView.selectedRange())
+        textView.setFrameSize(textView.frame.size)
         textView.needsDisplay = true
     }
 
@@ -288,6 +297,7 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
             styler.style(storage, lineRange: NSRange(location: 0, length: storage.length), selection: textView.selectedRange())
             styler.refreshFolds(storage)
             notifyCollapsedIfChanged()
+            redisplayAfterFoldChange()
         }
     }
 
@@ -444,11 +454,8 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
     }
 
     func updateScrollPastEnd() {
-        let lineHeight = layout.defaultLineHeight(for: theme.font) * theme.lineHeightMultiple
-        let bottom = scrollPastEnd ? max(0, scrollView.frame.height - lineHeight - textView.textContainerInset.height * 2) : 0
-        if scrollView.contentInsets.bottom != bottom {
-            scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: bottom, right: 0)
-        }
+        textView.scrollPastEnd = scrollPastEnd
+        textView.setFrameSize(textView.frame.size)
     }
 
     func addControlCursorRects() {}

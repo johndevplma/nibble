@@ -139,6 +139,12 @@ public enum MarkdownParser {
         return spans.sorted { $0.range.location < $1.range.location }
     }
 
+    /// Content must contain something other than delimiter stars ("****" is not a span).
+    static func hasRealContent(_ ns: NSString, _ from: Int, _ to: Int) -> Bool {
+        for k in from..<max(from, to) where ns.character(at: k) != 0x2A { return true }
+        return false
+    }
+
     static func closeSpan(_ ns: NSString, _ style: InlineStyle, at i: Int, end: Int) -> InlineSpan? {
         let d = style.delimiter
         let dl = (d as NSString).length
@@ -153,11 +159,11 @@ public enum MarkdownParser {
                     if let inner = closeSpan(ns, .bold, at: j, end: end) { j = NSMaxRange(inner.range); continue }
                     // "**" closing italic + something else: treat first star as the closer.
                 }
-                if !isSpace(ns.character(at: j - 1)) {
+                if !isSpace(ns.character(at: j - 1)), hasRealContent(ns, cs, j) {
                     return InlineSpan(style: .italic, range: NSRange(location: i, length: j + 1 - i),
                                       openRange: NSRange(location: i, length: 1), closeRange: NSRange(location: j, length: 1))
                 }
-            } else if style != .italic, hasPrefix(ns, d, at: j), !isSpace(ns.character(at: j - 1)) {
+            } else if style != .italic, hasPrefix(ns, d, at: j), !isSpace(ns.character(at: j - 1)), hasRealContent(ns, cs, j) {
                 // For bold, prefer the last star of a "***" run so "**a *b***" closes correctly.
                 var close = j
                 if style == .bold { while close + dl < end, ns.character(at: close + dl) == 0x2A { close += 1 } }
