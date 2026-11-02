@@ -80,7 +80,7 @@ public final class MarkdownStyler {
         var checked = false
         if let m = parsed.marker, case .checkbox(let c) = m.kind { checked = c }
         let textColor: NSColor = checked ? colors.secondaryInk : colors.ink
-        let markerWidth = (theme.markerWidth * baseFont.pointSize / theme.font.pointSize).rounded()
+        let markerWidth = parsed.marker.map { theme.markerWidth(for: $0.kind, lineFont: baseFont) } ?? 0
 
         // Indent width: an indent level (2 spaces) is drawn at the natural width of those two
         // spaces in this line's font, so the indent on screen matches the characters on disk.
