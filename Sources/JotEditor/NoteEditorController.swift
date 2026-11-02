@@ -36,8 +36,22 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
 
     public var theme: EditorTheme {
         get { styler.theme }
-        set { guard newValue != styler.theme else { return }; styler.theme = newValue; restyleAll() }
+        set {
+            guard newValue != styler.theme else { return }
+            let fontChanged = newValue.font != styler.theme.font
+            styler.theme = newValue
+            applyThemeToViews()
+            // Colors live in attributes too (ink, secondary ink), so restyle on any change;
+            // a font change additionally needs the glyph invalidation that style() does.
+            restyleAll()
+            if fontChanged { redisplayAfterFoldChange() }
+        }
     }
+
+    /// Tests can force Reduce Motion; nil = follow the system setting.
+    var reduceMotionOverride: Bool?
+    var reduceMotion: Bool { reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    private var checkTimer: Timer?
 
     public init(theme: EditorTheme = .default, scrollPastEnd: Bool) {
         styler = MarkdownStyler(theme: theme)
@@ -68,20 +82,55 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         tv.autoresizingMask = [.width]
         tv.minSize = .zero
         tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        tv.textContainerInset = NSSize(width: 6, height: 14)
+        tv.textContainerInset = NSSize(width: 12, height: 14)
         tv.drawsBackground = true
-        tv.backgroundColor = .textBackgroundColor
-        tv.insertionPointColor = .controlAccentColor
         tv.typingAttributes = baseTypingAttributes
         scrollView.documentView = tv
         scrollView.contentView.postsFrameChangedNotifications = true
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = true
-        scrollView.backgroundColor = .textBackgroundColor
         scrollView.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(scrollFrameChanged), name: NSView.frameDidChangeNotification, object: scrollView)
+        applyThemeToViews()
         updateScrollPastEnd()
+    }
+
+    /// View-level theme: paper, caret, selection, decoration colors and the text column.
+    /// Colors are handed over as (dynamic) NSColors and resolved by AppKit at draw time, so an
+    /// appearance change redraws with the right colors without any restyle.
+    func applyThemeToViews() {
+        let c = theme.colors
+        textView.backgroundColor = c.paper
+        scrollView.backgroundColor = c.paper
+        textView.insertionPointColor = c.accent
+        textView.selectedTextAttributes = [.backgroundColor: c.selection]
+        layout.colors = c
+        updateInsets()
+        textView.needsDisplay = true
+    }
+
+    /// Below this width the editor is "compact" (the ~380 pt popover): smaller margins.
+    static let compactWidth: CGFloat = 520
+
+    /// Centers a text column no wider than `theme.maxTextWidth` via the horizontal container
+    /// inset. The container's 20 pt lineFragmentPadding stays as the disclosure-triangle gutter.
+    func updateInsets() {
+        let w = textView.frame.width
+        let pad = textView.textContainer?.lineFragmentPadding ?? 0
+        let compact = w < Self.compactWidth
+        var side: CGFloat = compact ? 8 : 24
+        if theme.maxTextWidth > 0 {
+            side = max(side, ((w - theme.maxTextWidth - 2 * pad) / 2).rounded(.down))
+        }
+        let inset = NSSize(width: side, height: compact ? 14 : 34)
+        guard inset != textView.textContainerInset else { return }
+        textView.textContainerInset = inset
+        if let tc = textView.textContainer, tc.widthTracksTextView {
+            tc.size = NSSize(width: max(0, textView.frame.width - 2 * side), height: tc.size.height)
+        }
+        textView.setFrameSize(textView.frame.size)
+        textView.needsDisplay = true
     }
 
     deinit {
@@ -89,7 +138,7 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
     }
 
     var baseTypingAttributes: [NSAttributedString.Key: Any] {
-        [.font: theme.font, .foregroundColor: NSColor.labelColor, .paragraphStyle: styler.paragraphStyle(headIndent: 0)]
+        [.font: theme.font, .foregroundColor: theme.colors.ink, .paragraphStyle: styler.paragraphStyle(headIndent: 0)]
     }
 
     // MARK: Loading
@@ -108,12 +157,19 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         pendingEdited = nil
         restyleAll()
         lastCollapsed = currentCollapsedLines()
-        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        textView.setSelectedRange(NSRange(location: initialCaret(), length: 0))
         textView.isEditable = doc != nil
         if let doc {
             observerToken = doc.addObserver(self) { [weak self] text in self?.applyExternal(text) }
         }
         textView.scrollToBeginningOfDocument(nil)
+    }
+
+    /// Caret on open: the start, except after a `# Title` line so its hidden marker stays hidden.
+    func initialCaret() -> Int {
+        let ns = storage.string as NSString
+        let first = TextLines.lineRange(in: ns, at: 0)
+        return MarkdownParser.parse(ns.substring(with: first.range) as NSString).isHeading ? NSMaxRange(first.range) : 0
     }
 
     private func applyCollapsed(_ entries: [CollapsedLine]) {
@@ -249,7 +305,35 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
     func toggleCheckbox(lineAt location: Int) {
         guard let e = MarkdownEditing.toggleCheckbox(in: storage.string as NSString, lineAt: location) else { return }
         let sel = MarkdownEditing.mapSelection(textView.selectedRange(), through: [e])
+        let before = storage.string
         apply(EditResult(edits: [e], selection: sel), actionName: "Toggle Checkbox", viaTextView: true)
+        if storage.string != before, e.replacement.hasPrefix("- [x]") { startCheckAnimation(at: e.range.location) }
+    }
+
+    // MARK: Check animation
+
+    /// ~180 ms fill + check draw-in for the checkbox whose marker starts at `location`.
+    /// Redraws only that marker's rect from a short timer; skipped under Reduce Motion.
+    func startCheckAnimation(at location: Int) {
+        guard !reduceMotion else { return }
+        layout.checkAnimations[location] = CACurrentMediaTime()
+        guard checkTimer == nil else { return }
+        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tickCheckAnimations() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        checkTimer = t
+    }
+
+    func tickCheckAnimations() {
+        let now = CACurrentMediaTime()
+        for (loc, start) in layout.checkAnimations {
+            if now - start >= JotLayoutManager.checkAnimationDuration { layout.checkAnimations[loc] = nil }
+            if loc < storage.length {
+                layout.invalidateDisplay(forCharacterRange: NSRange(location: loc, length: min(6, storage.length - loc)))
+            }
+        }
+        if layout.checkAnimations.isEmpty { checkTimer?.invalidate(); checkTimer = nil }
     }
 
     func toggleCollapse(lineAt line: LineInfo) {
@@ -453,6 +537,7 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         // Keep the document view as wide as the clip view so the container wraps.
         let w = scrollView.contentSize.width
         if abs(textView.frame.width - w) > 0.5 { textView.setFrameSize(NSSize(width: w, height: max(textView.frame.height, scrollView.contentSize.height))) }
+        updateInsets()
         updateScrollPastEnd()
     }
 

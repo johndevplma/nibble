@@ -24,6 +24,14 @@ public struct LineMarker: Equatable, Sendable {
     public var numberRange: NSRange?
 }
 
+/// An ATX heading marker (`# ` or `## `) at the very start of a line. Only levels 1 and 2 are
+/// headings; `###`+ and indented `#` stay plain text. A heading line is never a list item.
+public struct HeadingMarker: Equatable, Sendable {
+    public var level: Int
+    /// Range of the `#`s plus the trailing space, relative to the line start (always starts at 0).
+    public var range: NSRange
+}
+
 public enum InlineStyle: Equatable, Sendable { case bold, italic, strikethrough
     public var delimiter: String {
         switch self { case .bold: "**"; case .italic: "*"; case .strikethrough: "~~" }
@@ -43,11 +51,14 @@ public struct ParsedLine: Equatable, Sendable {
     /// Number of leading indentation characters (spaces; a tab counts as one character).
     public var indentLength: Int
     public var marker: LineMarker?
+    /// Set for `# ` / `## ` lines (then `marker` is nil and `indentLength` is 0).
+    public var heading: HeadingMarker? = nil
     public var spans: [InlineSpan]
     /// Length of the line excluding its terminator.
     public var length: Int
-    /// Offset where the item content starts (after indent and marker).
-    public var contentStart: Int { indentLength + (marker?.range.length ?? 0) }
+    /// Offset where the content starts (after indent and list marker, or after the heading marker).
+    public var contentStart: Int { indentLength + (marker?.range.length ?? 0) + (heading?.range.length ?? 0) }
+    public var isHeading: Bool { heading != nil }
     public var isListItem: Bool { marker != nil }
     public var isContentEmpty: Bool { contentStart >= length }
     public var isBlank: Bool
@@ -66,10 +77,22 @@ public enum MarkdownParser {
             let c = ns.character(at: indent)
             if c == 0x20 || c == 0x09 { indent += 1 } else { break }
         }
+        if indent == 0, let h = parseHeading(ns) {
+            let spans = parseInline(ns, from: NSMaxRange(h.range), to: len)
+            return ParsedLine(indentLength: 0, marker: nil, heading: h, spans: spans, length: len, isBlank: false)
+        }
         let marker = parseMarker(ns, at: indent)
         let contentStart = indent + (marker?.range.length ?? 0)
         let spans = parseInline(ns, from: contentStart, to: len)
         return ParsedLine(indentLength: indent, marker: marker, spans: spans, length: len, isBlank: indent == len)
+    }
+
+    /// `# ` or `## ` at offset 0 (the space is required).
+    static func parseHeading(_ ns: NSString) -> HeadingMarker? {
+        var n = 0
+        while n < ns.length, n < 3, ns.character(at: n) == 0x23 /* # */ { n += 1 }
+        guard n == 1 || n == 2, n < ns.length, ns.character(at: n) == 0x20 else { return nil }
+        return HeadingMarker(level: n, range: NSRange(location: 0, length: n + 1))
     }
 
     static func hasPrefix(_ ns: NSString, _ p: String, at i: Int) -> Bool {

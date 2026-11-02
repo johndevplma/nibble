@@ -48,9 +48,16 @@ public enum InlineReveal {
         return NSIntersectionRange(spanRange, selection).length > 0
     }
 
-    /// Absolute delimiter ranges to hide for one line.
+    /// Absolute delimiter ranges to hide for one line: inline delimiters plus a heading's `# `/`## `.
+    /// A heading marker is revealed when the selection touches [lineStart, lineStart + markerLength]
+    /// (caret at either edge or inside it, or a selection overlapping it), so Backspace at the
+    /// content start always deletes a visible character.
     public static func hiddenMarkerRanges(_ line: ParsedLine, lineStart: Int, selection: NSRange?) -> [NSRange] {
         var out: [NSRange] = []
+        if let h = line.heading {
+            let abs = NSRange(location: lineStart + h.range.location, length: h.range.length)
+            if selection.map({ !isRevealed(abs, selection: $0) }) ?? true { out.append(abs) }
+        }
         for s in line.spans {
             let abs = NSRange(location: lineStart + s.range.location, length: s.range.length)
             if let sel = selection, isRevealed(abs, selection: sel) { continue }

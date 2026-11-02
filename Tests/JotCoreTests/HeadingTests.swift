@@ -1,0 +1,86 @@
+import Foundation
+import Testing
+@testable import JotCore
+
+@Suite struct HeadingParsing {
+    @Test func h1() {
+        let p = MarkdownParser.parse("# Title")
+        #expect(p.heading == HeadingMarker(level: 1, range: NSRange(location: 0, length: 2)))
+        #expect(p.marker == nil); #expect(!p.isListItem); #expect(p.contentStart == 2)
+    }
+    @Test func h2() {
+        let p = MarkdownParser.parse("## Section")
+        #expect(p.heading == HeadingMarker(level: 2, range: NSRange(location: 0, length: 3)))
+        #expect(p.contentStart == 3)
+    }
+    @Test func h3IsPlain() { let p = MarkdownParser.parse("### Deep"); #expect(p.heading == nil); #expect(p.marker == nil) }
+    @Test func indentedIsPlain() { #expect(MarkdownParser.parse(" # x").heading == nil); #expect(MarkdownParser.parse("  ## x").heading == nil) }
+    @Test func needsSpace() { #expect(MarkdownParser.parse("#tag").heading == nil); #expect(MarkdownParser.parse("##").heading == nil); #expect(MarkdownParser.parse("#").heading == nil) }
+    @Test func emptyHeadingContent() { let p = MarkdownParser.parse("# "); #expect(p.heading?.level == 1); #expect(!p.isBlank) }
+    @Test func inlineSpansInContent() {
+        let p = MarkdownParser.parse("# a **b** *c*")
+        #expect(p.spans.map(\.style) == [.bold, .italic])
+        #expect(p.spans[0].openRange == NSRange(location: 4, length: 2))
+    }
+    @Test func bulletWithHashIsBullet() {
+        let p = MarkdownParser.parse("- # x")
+        #expect(p.heading == nil); #expect(p.marker?.kind == .bullet)
+    }
+    @Test func notACollapseParent() {
+        let ns = "# H\n  - a" as NSString
+        let infos = TextLines.lines(in: ns)
+        let parsed = infos.map { MarkdownParser.parse(ns.substring(with: $0.range)) }
+        #expect(Collapse.children(of: 0, in: parsed) == nil)
+    }
+}
+
+@Suite struct HeadingEditing {
+    func ret(_ text: String, caret: Int) -> EditResult? {
+        MarkdownEditing.returnEdit(in: text as NSString, selection: NSRange(location: caret, length: 0))
+    }
+    @Test func returnIsPlainNewline() {
+        #expect(ret("# Title", caret: 7) == nil)
+        #expect(ret("## Sec", caret: 6) == nil)
+        #expect(ret("x\n# Title", caret: 4) == nil)
+    }
+    @Test func tabIndentsLikePlainLine() {
+        let r = MarkdownEditing.indent(in: "# T" as NSString, selection: NSRange(location: 3, length: 0))
+        #expect(r.apply(to: "# T") == "  # T")
+        #expect(r.selection == NSRange(location: 5, length: 0))
+        let o = MarkdownEditing.outdent(in: "# T" as NSString, selection: NSRange(location: 3, length: 0))
+        #expect(o.edits.isEmpty)
+    }
+    @Test func boldToggleInsideHeading() {
+        let r = MarkdownEditing.toggleInline(.bold, in: "# ab" as NSString, selection: NSRange(location: 2, length: 2))
+        #expect(r?.apply(to: "# ab") == "# **ab**")
+    }
+    @Test func notRenumberedOrNormalized() {
+        #expect(MarkdownEditing.checkboxNormalization(in: "# [ ] x" as NSString, selection: NSRange(location: 7, length: 0)) == nil)
+    }
+}
+
+@Suite struct HeadingReveal {
+    let line = MarkdownParser.parse("## Sec")
+    func hidden(_ caret: Int, length: Int = 0) -> [NSRange] {
+        InlineReveal.hiddenMarkerRanges(line, lineStart: 10, selection: NSRange(location: caret, length: length))
+    }
+    @Test func hiddenWhenCaretAway() {
+        #expect(hidden(0) == [NSRange(location: 10, length: 3)])
+        #expect(hidden(14) == [NSRange(location: 10, length: 3)])
+        #expect(InlineReveal.hiddenMarkerRanges(line, lineStart: 10, selection: nil) == [NSRange(location: 10, length: 3)])
+    }
+    @Test func revealedAtEdgesAndInside() {
+        #expect(hidden(10).isEmpty)   // line start
+        #expect(hidden(11).isEmpty)   // inside the marker
+        #expect(hidden(13).isEmpty)   // content start
+    }
+    @Test func selectionOverlapReveals() {
+        #expect(hidden(12, length: 3).isEmpty)
+        #expect(hidden(13, length: 3) == [NSRange(location: 10, length: 3)])  // starts after the marker
+    }
+    @Test func headingAndInlineTogether() {
+        let l = MarkdownParser.parse("# a **b**")
+        let r = InlineReveal.hiddenMarkerRanges(l, lineStart: 0, selection: NSRange(location: 3, length: 0))
+        #expect(r == [NSRange(location: 0, length: 2), NSRange(location: 4, length: 2), NSRange(location: 7, length: 2)])
+    }
+}
