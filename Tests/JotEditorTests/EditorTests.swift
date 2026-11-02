@@ -188,3 +188,15 @@ extension NoteEditorController {
         #expect(t < .seconds(1), "50 keystrokes took \(t)")
     }
 }
+
+@MainActor @Suite struct TabSizeEditor {
+    @Test func tabUsesThemeIndent() {
+        let (c, _) = makeEditor("T\n- a\n- b")
+        var t = c.theme; t.indentSpaces = 4; c.theme = t
+        c.caret(c.string.utf16.count)
+        c.textView.insertTab(nil)
+        #expect(c.string == "T\n- a\n    - b")
+        c.textView.insertBacktab(nil)
+        #expect(c.string == "T\n- a\n- b")
+    }
+}

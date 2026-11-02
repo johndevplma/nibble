@@ -46,7 +46,7 @@ import Testing
     @Test func noLinksInCode() {
         let (c, _) = makeEditor("T\n```\n[a](https://a.com) https://b.org\n```")
         c.caret(0)
-        #expect(c.hiddenRanges().isEmpty)
+        #expect(c.hiddenRanges().allSatisfy { (c.string as NSString).substring(with: $0) == "```" })   // only fences
         #expect(c.color(at: c.off("[a]") + 1) == c.theme.colors.ink)
     }
 }
@@ -168,7 +168,7 @@ import Testing
         c.caret(5)
         #expect(c.storage.attribute(.jotRule, at: 0, effectiveRange: nil) == nil)
         #expect(c.storage.attribute(.jotRule, at: c.off("***"), effectiveRange: nil) == nil)
-        #expect(c.hiddenRanges().isEmpty)
+        #expect(c.hiddenRanges().allSatisfy { (c.string as NSString).substring(with: $0) == "```" })   // only fences
     }
 
     @Test func dashedRuleIsNotAList() {

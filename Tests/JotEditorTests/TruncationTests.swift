@@ -1,0 +1,174 @@
+import AppKit
+import Testing
+@testable import JotCore
+@testable import JotEditor
+
+@MainActor private extension NoteEditorController {
+    func off(_ s: String) -> Int { (string as NSString).range(of: s).location }
+    func truncated() -> [String] { styler.runs(of: .jotTruncated, storage).map { (string as NSString).substring(with: $0) } }
+    func footers() -> [String: Int] {
+        var out: [String: Int] = [:]
+        storage.enumerateAttribute(.jotTruncFooter, in: NSRange(location: 0, length: storage.length)) { v, r, _ in
+            if let n = v as? NSNumber { out[TextLines.lineRange(in: string as NSString, at: r.location).range.length > 0 ? (string as NSString).substring(with: TextLines.lineRange(in: string as NSString, at: r.location).range) : ""] = n.intValue }
+        }
+        return out
+    }
+    func footerPoint(_ line: String) -> NSPoint {
+        layout.ensureLayout(for: textView.textContainer!)
+        let r = layout.truncationFooterRect(forLineAt: off(line), origin: textView.textContainerOrigin)
+        return NSPoint(x: r.midX, y: r.midY)
+    }
+}
+
+private func code(_ n: Int) -> String { "T\n```\n" + (1...n).map { "line\($0)" }.joined(separator: "\n") + "\n```\nafter" }
+private func quote(_ n: Int) -> String { "T\n" + (1...n).map { "> q\($0)" }.joined(separator: "\n") + "\nafter" }
+
+@MainActor @Suite struct Truncation {
+    @Test func thresholdSixVsSeven() {
+        let (six, _) = makeEditor(code(6))
+        #expect(six.truncated().isEmpty)
+        #expect(six.footers().isEmpty)
+        let (seven, _) = makeEditor(code(7))
+        #expect(seven.truncated() == ["line7\n```\n"])          // includes the closing fence
+        #expect(seven.footers() == ["line6": 1])
+        let (q, _) = makeEditor(quote(9))
+        #expect(q.truncated() == ["> q7\n> q8\n> q9\n"])
+        #expect(q.footers() == ["> q6": 3])
+        let (q6, _) = makeEditor(quote(6))
+        #expect(q6.truncated().isEmpty)
+    }
+
+    @Test func footerLabel() {
+        #expect(JotLayoutManager.truncationFooterLabel(hidden: 1) == "Show 1 more line")
+        #expect(JotLayoutManager.truncationFooterLabel(hidden: 4) == "Show 4 more lines")
+        #expect(JotLayoutManager.truncationFooterLabel(hidden: 0) == "Show less")
+    }
+
+    @Test func expandAndShowLess() {
+        let (c, _) = makeEditor(code(10))
+        #expect(c.footers() == ["line6": 4])
+        c.caret(c.off("after"))
+        #expect(c.handleClick(at: c.footerPoint("line6")))
+        #expect(c.truncated().isEmpty)
+        #expect(c.footers() == ["```": 0])                     // "Show less" on the closing fence
+        let pt = c.footerPoint("```\nafter")
+        #expect(c.handleClick(at: pt))
+        #expect(c.truncated() == ["line7\nline8\nline9\nline10\n```\n"])
+        #expect(c.footers() == ["line6": 4])
+        #expect(c.textView.selectedRange().location == c.off("after"))   // clicks don't move the caret
+    }
+
+    @Test func caretIntoHiddenLinesExpands() {
+        let (c, _) = makeEditor(code(8))
+        c.caret(c.off("line6") + 5)
+        c.textView.moveDown(nil)
+        #expect(c.truncated().isEmpty)
+        #expect(c.textView.selectedRange().location > c.off("line6"), "caret \(c.textView.selectedRange()) line6 \(c.off("line6")) line7 \(c.off("line7"))")
+        let (u, _) = makeEditor(quote(8))
+        u.textView.setSelectedRange(NSRange(location: u.off("q8"), length: 0))   // programmatic (Find etc.)
+        #expect(u.truncated().isEmpty)
+        #expect(u.textView.selectedRange().location == u.off("q8"))
+    }
+
+    @Test func undoLandingInsideExpands() {
+        let (c, _) = makeEditor(code(8))
+        c.caret(c.off("line8") + 5)          // expands
+        c.type("X")
+        c.toggleTruncation(c.styler.longBlocks(c.storage)[0])   // Show less
+        #expect(!c.truncated().isEmpty)
+        c.textView.undoManager?.undo()
+        #expect(c.string == code(8))
+        #expect(c.truncated().isEmpty)
+    }
+
+    @Test func growingBlockDoesNotTruncateUnderYou() {
+        let (c, _) = makeEditor(code(6))
+        c.caret(c.off("line6") + 5)
+        c.textView.insertNewline(nil)
+        c.type("line7")
+        #expect(c.truncated().isEmpty)
+        #expect(c.footers() == ["```": 0])                   // long now: offers "Show less"
+        let (r, _) = makeEditor(c.string)
+        #expect(r.truncated() == ["line7\n```\n"])            // next load: truncated
+    }
+
+    @Test func copyIsWholeBlockWhileTruncated() {
+        let (c, _) = makeEditor(code(8))
+        c.caret(c.off("line2"))
+        #expect(!c.truncated().isEmpty)
+        #expect(c.copyBlockAtCaret())
+        #expect(NSPasteboard.general.string(forType: .string) == (1...8).map { "line\($0)" }.joined(separator: "\n"))
+        let t = c.copyTarget(at: c.off("line2"))!
+        #expect(c.copyButtonRect(for: t).minY < c.footerPoint("line6").y)   // chip stays at the top
+    }
+
+    @Test func notPersistedAndIndependentPerEditor() {
+        var reported: [[CollapsedLine]] = []
+        let d = MemDoc(code(9))
+        let (main, _) = makeEditor(code(9), doc: d)
+        let (pop, _) = makeEditor(code(9), doc: d)
+        main.onCollapsedChange = { reported.append($0) }
+        main.toggleTruncation(main.styler.longBlocks(main.storage)[0])
+        #expect(main.truncated().isEmpty)
+        #expect(!pop.truncated().isEmpty)                    // own view state
+        #expect(reported.isEmpty)
+        #expect(main.collapsedLines.isEmpty)
+        #expect(d.text == code(9))                           // file untouched
+        // An edit in the expanded editor inside the tail stays hidden in the other one.
+        main.caret(main.off("line8") + 5)
+        main.type("Z")
+        #expect(pop.string == main.string)
+        #expect(pop.truncated() == ["line7\nline8Z\nline9\n```\n"])
+    }
+
+    @Test func truncatedBlockInsideCollapsedSectionHidesWithIt() {
+        let text = "T\n## S\n" + code(8).dropFirst(2) + "\n## N"
+        let (c, _) = makeEditor(text, collapsed: [CollapsedLine(line: 1, text: "## S")])
+        #expect(!c.truncated().isEmpty)
+        #expect(c.styler.foldedRuns(c.storage).count == 1)
+        #expect(c.collapsedLines == [CollapsedLine(line: 1, text: "## S")])
+    }
+
+    @Test func longBlockAtEndWithBottomClick() {
+        let text = "T\n```\n" + (1...8).map { "line\($0)" }.joined(separator: "\n") + "\n```"
+        let (c, _) = makeEditor(text)
+        #expect(c.truncated() == ["line7\nline8\n```"])
+        c.caret(2)
+        c.layout.ensureLayout(for: c.textView.textContainer!)
+        let used = c.layout.usedRect(for: c.textView.textContainer!)
+        #expect(c.handleClick(at: NSPoint(x: 80, y: c.textView.textContainerOrigin.y + used.maxY + 40)))
+        #expect(c.string == text + "\n")
+        #expect(c.truncated() == ["line7\nline8\n```\n"])     // still truncated; the break joins the tail
+        #expect(c.textView.selectedRange().location == c.string.utf16.count)
+        c.type("next")
+        #expect(c.truncated() == ["line7\nline8\n```\n"])
+    }
+
+    @Test func footerNeverOverlapsLastVisibleLine() {
+        for tail in ["```", "```\n", "```\nafter"] {   // block ending the note without / with a break
+            let text = "T\n```\n" + (1...8).map { "a\($0)" }.joined(separator: "\n") + "\n" + tail
+            let (c, _) = makeEditor(text)
+            let tc = c.textView.textContainer!
+            c.layout.ensureLayout(for: tc)
+            let a6 = c.off("a6")
+            let g = c.layout.glyphRange(forCharacterRange: NSRange(location: a6, length: 2), actualCharacterRange: nil)
+            let line = c.layout.boundingRect(forGlyphRange: g, in: tc).offsetBy(dx: 0, dy: c.textView.textContainerOrigin.y)
+            let footer = c.layout.truncationFooterRect(forLineAt: a6, origin: c.textView.textContainerOrigin)
+            #expect(footer.minY >= line.maxY - 0.5, "\(tail.debugDescription): footer \(footer) line \(line)")
+        }
+    }
+
+    @Test func keyboardIntoTruncatedBlockAtEndExpands() {
+        let text = "T\n```\n" + (1...8).map { "a\($0)" }.joined(separator: "\n") + "\n```"
+        let (c, _) = makeEditor(text)
+        c.caret(c.off("a6") + 2)
+        c.textView.moveDown(nil)
+        #expect(c.truncated().isEmpty)
+        #expect(c.string == text)                             // nothing inserted
+        let (e, _) = makeEditor(text)
+        e.caret(2)
+        e.textView.moveToEndOfDocument(nil)
+        #expect(e.truncated().isEmpty)
+        #expect(e.textView.selectedRange().location == text.utf16.count)
+    }
+}

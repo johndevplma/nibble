@@ -5,12 +5,13 @@ public enum Collapse {
     /// Pass lines parsed with block context (`MarkdownParser.parseDocument`): a list-looking line
     /// inside a code block is not an item, and code lines are never children (a fence sits at
     /// column 0, so a scan from an item above it always stops there).
-    /// A heading (not line 0) has as children every following line up to the next heading of the
-    /// same or a higher level (or the end); headings inside code blocks are no boundary.
+    /// A heading (not line 0) has as children every following line up to the next heading of any
+    /// level (or the end): sections are flat, so collapsing an H1 never hides the H2 below it.
+    /// Headings inside code blocks are no boundary.
     public static func children(of index: Int, in lines: [ParsedLine]) -> Range<Int>? {
-        if index > 0, index < lines.count, !lines[index].isCode, let level = lines[index].heading?.level {
+        if isHeading(index, in: lines) {
             var j = index + 1
-            while j < lines.count, !(lines[j].heading.map { $0.level <= level } ?? false) || lines[j].isCode { j += 1 }
+            while j < lines.count, lines[j].heading == nil || lines[j].isCode { j += 1 }
             return j > index + 1 ? (index + 1)..<j : nil
         }
         guard index < lines.count, lines[index].isListItem, !lines[index].isCode else { return nil }
@@ -20,12 +21,23 @@ public enum Collapse {
         return j > index + 1 ? (index + 1)..<j : nil
     }
 
+    /// A heading that can collapse: not the title (line 0), not inside code.
+    static func isHeading(_ index: Int, in lines: [ParsedLine]) -> Bool {
+        index > 0 && index < lines.count && !lines[index].isCode && lines[index].heading != nil
+    }
+
+    /// Whether item `index` may be (persisted as) collapsed: any heading but the title, even with
+    /// an empty section (its chevron toggles and the state is kept), or a list item with children.
+    public static func isCollapsible(_ index: Int, in lines: [ParsedLine]) -> Bool {
+        isHeading(index, in: lines) || children(of: index, in: lines) != nil
+    }
+
     /// Character range of a heading's children (see `children(of:in:)`), from the line after
-    /// `parent` to the start of the next same-or-higher heading or the end of the document. Fast:
+    /// `parent` to the start of the next heading (any level) or the end of the document. Fast:
     /// only lines starting with `#` are looked at. Nil for line 0, code lines and empty sections.
     public static func headingChildren(_ ns: NSString, parent: LineInfo, blocks: [CodeBlock]) -> NSRange? {
         guard parent.range.location > 0, CodeBlocks.role(ofLineAt: parent.range.location, in: blocks) == nil,
-              let level = MarkdownParser.parse(ns.substring(with: parent.range) as NSString).heading?.level else { return nil }
+              MarkdownParser.parse(ns.substring(with: parent.range) as NSString).isHeading else { return nil }
         let start = NSMaxRange(parent.enclosingRange)
         guard start < ns.length, parent.enclosingRange.length > parent.range.length else { return nil }
         var end = ns.length
@@ -35,7 +47,7 @@ public enum Collapse {
             guard r.location != NSNotFound else { break }
             let ls = r.location + 1
             let line = TextLines.lineRange(in: ns, at: ls)
-            if let h = MarkdownParser.parseHeading(ns.substring(with: line.range) as NSString), h.level <= level,
+            if MarkdownParser.parseHeading(ns.substring(with: line.range) as NSString) != nil,
                CodeBlocks.role(ofLineAt: ls, in: blocks) == nil {
                 end = ls; break
             }
@@ -54,14 +66,15 @@ public enum Collapse {
     }
 
     /// Resolves persisted entries to current line indexes (exact index+text first, then the nearest
-    /// line with the same text). Entries that no longer match an item with children are dropped.
+    /// line with the same text). Entries that no longer match a collapsible item (`isCollapsible`:
+    /// a heading, even with an empty section, or a list item with children) are dropped.
     public static func resolve(_ entries: [CollapsedLine], lineTexts: [String], parsed: [ParsedLine]) -> Set<Int> {
         var out = Set<Int>()
         for e in entries {
-            if e.line < lineTexts.count, lineTexts[e.line] == e.text, children(of: e.line, in: parsed) != nil {
+            if e.line < lineTexts.count, lineTexts[e.line] == e.text, isCollapsible(e.line, in: parsed) {
                 out.insert(e.line); continue
             }
-            let candidates = lineTexts.indices.filter { lineTexts[$0] == e.text && children(of: $0, in: parsed) != nil && !out.contains($0) }
+            let candidates = lineTexts.indices.filter { lineTexts[$0] == e.text && isCollapsible($0, in: parsed) && !out.contains($0) }
             if let best = candidates.min(by: { abs($0 - e.line) < abs($1 - e.line) }) { out.insert(best) }
         }
         return out

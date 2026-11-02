@@ -20,13 +20,15 @@ import Testing
         #expect(c.storage.attribute(.jotMarker, at: box, effectiveRange: nil) == nil)
         #expect(c.storage.attribute(.jotCode, at: box, effectiveRange: nil) != nil)
         #expect(c.fontAt(c.offset(of: "# not") + 3).pointSize < 14)  // not heading-sized
-        // Hidden ranges only outside code: the trailing **bold** pair.
+        // Hidden in code: only the fence lines (caret away); outside, the trailing **bold** pair.
         c.caret(2)
         let after = c.offset(of: "**bold**")
-        #expect(c.hiddenRanges() == [NSRange(location: after, length: 2), NSRange(location: after + 6, length: 2)])
-        // Caret moving through code reveals/hides nothing there.
+        let fences = c.hiddenRanges().filter { $0.location < after }
+        #expect(fences.allSatisfy { (c.string as NSString).substring(with: $0).hasPrefix("```") })
+        #expect(c.hiddenRanges().filter { $0.location >= after } == [NSRange(location: after, length: 2), NSRange(location: after + 6, length: 2)])
+        // Caret moving through code content reveals/hides nothing there but the fences.
         c.caret(box + 3)
-        #expect(c.hiddenRanges().allSatisfy { $0.location >= after })
+        #expect(c.hiddenRanges().filter { $0.location < after }.allSatisfy { (c.string as NSString).substring(with: $0).hasPrefix("```") })
         #expect(!c.isMono(after + 3))
         #expect(c.storage.attribute(.jotMarker, at: 2, effectiveRange: nil) != nil)   // list above still a list
     }
@@ -365,6 +367,79 @@ import Testing
         #expect(c.layout.copiedBlock == nil)
     }
 
+    @Test func hitRectEqualsChipRect() {
+        let (c, _) = makeEditor(text)
+        c.caret(c.offset(of: "let"))
+        let t = c.copyTarget(at: c.offset(of: "let"))!
+        let rect = c.copyButtonRect(for: t)
+        #expect(rect.width == JotLayoutManager.copyButtonSide && rect.height == JotLayoutManager.copyButtonSide)
+        let sel = c.textView.selectedRange()
+        let inside = NSPoint(x: rect.minX + 0.5, y: rect.minY + 0.5)
+        let outside = NSPoint(x: rect.minX - 0.5, y: rect.minY + 0.5)
+        #expect(!c.isOnCopyButton(outside))
+        NSPasteboard.general.clearContents()
+        #expect(!c.handleClick(at: outside) || NSPasteboard.general.string(forType: .string) == nil)
+        #expect(c.isOnCopyButton(inside))
+        #expect(c.handleClick(at: inside))
+        #expect(NSPasteboard.general.string(forType: .string) == "\tlet a = 1")
+        #expect(c.textView.selectedRange() == sel)
+    }
+
+    @Test func longQuoteLineKeepsChipRect() {
+        let short = makeEditor(text).0
+        let long = makeEditor("T\n```swift\n\tlet a = 1\n```\n> " + String(repeating: "word ", count: 40) + "\n> two\nplain").0
+        let a = short.copyButtonRect(for: short.copyTarget(at: short.offset(of: "one"))!)
+        let b = long.copyButtonRect(for: long.copyTarget(at: long.offset(of: "word"))!)
+        #expect(a == b)
+    }
+
+    @Test func copiedStateSwitchesSymbol() {
+        let (c, _) = makeEditor(text)
+        let lm = c.layout
+        #expect(lm.copyChipStyle(copied: false).symbol == "doc.on.doc")
+        #expect(lm.copyChipStyle(copied: false).ink == lm.colors.ink)
+        #expect(lm.copyChipStyle(copied: true).symbol == "checkmark")
+        #expect(lm.copyChipStyle(copied: true).ink == lm.colors.accent)
+        #expect(lm.copyChipStyle(copied: false).fill == lm.colors.paper)
+        lm.increaseContrastOverride = true
+        #expect(lm.copyChipStyle(copied: false).border == lm.colors.secondaryInk)
+    }
+
+    @Test func copiedPopRespectsReduceMotion() {
+        let (c, _) = makeEditor(text)
+        c.layout.reduceMotionOverride = true
+        c.caret(c.offset(of: "let"))
+        c.copyBlockAtCaret()
+        #expect(c.layout.copiedAt == nil)
+        #expect(c.layout.copiedIconScale() == 1)
+        c.clearCopied()
+        c.layout.reduceMotionOverride = false
+        c.copyBlockAtCaret()
+        let start = c.layout.copiedAt!
+        #expect(abs(c.layout.copiedIconScale(now: start) - 0.8) < 0.001)
+        #expect(c.layout.copiedIconScale(now: start + 1) == 1)
+    }
+
+    /// Long code line runs under the chip; the chip (drawn after glyphs) stays opaque paper.
+    @Test func chipDrawsAboveText() {
+        let (c, _) = makeEditor("T\n```swift\n" + String(repeating: "MMMMMMMMMM", count: 12) + "\n```\nplain")
+        c.caret(c.offset(of: "MMM"))
+        let t = c.copyTarget(at: c.offset(of: "MMM"))!
+        let rect = c.copyButtonRect(for: t)
+        let v = c.textView
+        v.appearance = NSAppearance(named: .aqua)
+        guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { Issue.record("no rep"); return }
+        v.cacheDisplay(in: v.bounds, to: rep)
+        let scale = CGFloat(rep.pixelsWide) / v.bounds.width
+        // Just inside the chip's corner area, away from the icon and hairline.
+        let p = NSPoint(x: rect.minX + 4, y: rect.midY)
+        guard let px = rep.colorAt(x: Int(p.x * scale), y: Int(p.y * scale))?.usingColorSpace(.sRGB) else { Issue.record("no px"); return }
+        var paper = NSColor.white
+        NSAppearance(named: .aqua)!.performAsCurrentDrawingAppearance { paper = c.layout.colors.paper.usingColorSpace(.sRGB)! }
+        #expect(abs(px.redComponent - paper.redComponent) < 0.03)
+        #expect(abs(px.greenComponent - paper.greenComponent) < 0.03)
+    }
+
     @Test func accessibilityCustomAction() {
         let (c, _) = makeEditor(text)
         c.caret(c.offset(of: "let"))
@@ -413,5 +488,59 @@ import Testing
         let (c, _) = makeEditor("### Title\nx")
         #expect(c.fontAt(5).pointSize == (c.theme.font.pointSize * EditorTheme.defaultTitleScale).rounded())
         #expect(c.hiddenRanges() == [NSRange(location: 0, length: 4)])
+    }
+}
+
+@MainActor @Suite struct FenceHiding {
+    let text = "T\n```js\nlet a = 1\n```\nafter"
+
+    func hidden(_ c: NoteEditorController, _ s: String) -> Bool {
+        let loc = c.offset(of: s)
+        var r = NSRange()
+        guard c.storage.attribute(.jotHidden, at: loc, effectiveRange: &r) != nil else { return false }
+        return NSLocationInRange(loc + s.utf16.count - 1, r)
+    }
+
+    @Test func fencesHideUnlessCaretOnTheirLine() {
+        let (c, _) = makeEditor(text)
+        c.caret(c.offset(of: "after"))
+        #expect(hidden(c, "```js"))
+        #expect(c.storage.attribute(.jotHidden, at: c.offset(of: "```\nafter"), effectiveRange: nil) != nil)
+        #expect(c.storage.attribute(.jotHidden, at: c.offset(of: "let"), effectiveRange: nil) == nil)   // content literal
+        c.caret(c.offset(of: "```js") + 2)
+        #expect(!hidden(c, "```js"))
+        #expect(c.storage.attribute(.jotHidden, at: c.offset(of: "```\nafter"), effectiveRange: nil) != nil)
+        c.caret(c.offset(of: "```\nafter"))
+        #expect(hidden(c, "```js"))
+        #expect(c.storage.attribute(.jotHidden, at: c.offset(of: "```\nafter"), effectiveRange: nil) == nil)
+    }
+
+    @Test func hiddenFenceKeepsLineHeight() {
+        let (c, _) = makeEditor(text)
+        c.caret(c.offset(of: "after"))
+        let g = c.layout.glyphIndexForCharacter(at: c.offset(of: "let"))
+        let hiddenTop = c.layout.lineFragmentRect(forGlyphAt: g, effectiveRange: nil).minY
+        c.caret(c.offset(of: "```js"))
+        let shownTop = c.layout.lineFragmentRect(forGlyphAt: g, effectiveRange: nil).minY
+        #expect(hiddenTop == shownTop)   // no layout jump when the fence shows / hides
+    }
+
+    @Test func labelStillHighlights() {
+        let (c, _) = makeEditor(text)
+        c.caret(c.offset(of: "after"))
+        #expect(c.storage.attribute(.jotSyntax, at: c.offset(of: "let"), effectiveRange: nil) != nil)
+        let js = "const a = 'x';\nfunction f() {\n  const b = document.getElementById(a);\n  if (b !== null) { return b; }\n}"
+        let (u, _) = makeEditor("T\n```\n" + js + "\n```\nafter")
+        u.caret(u.offset(of: "after"))
+        #expect(u.storage.attribute(.jotSyntax, at: u.offset(of: "const"), effectiveRange: nil) != nil)   // auto-detected
+    }
+
+    @Test func caretWorksOnHiddenFence() {
+        let (c, _) = makeEditor(text)
+        c.caret(c.offset(of: "let"))
+        c.textView.moveUp(nil)
+        let sel = c.textView.selectedRange().location
+        #expect(sel >= c.offset(of: "```js") && sel <= c.offset(of: "```js") + 5)
+        #expect(!hidden(c, "```js"))
     }
 }

@@ -92,10 +92,10 @@ public enum MarkdownEditing {
         return out
     }
 
-    /// Tab. List/plain lines indent by one level from the line start. In code, a caret inserts two
-    /// spaces at the caret and a selection indents its content lines by two spaces; fence lines
+    /// Tab. List/plain lines indent by one level (`unit`, the Tab size setting) from the line start.
+    /// In code, a caret inserts one unit at the caret and a selection indents its content lines by one unit; fence lines
     /// and quote lines are left alone (an indented fence or `>` would stop being one).
-    public static func indent(in ns: NSString, selection: NSRange) -> EditResult {
+    public static func indent(in ns: NSString, selection: NSRange, unit indentUnit: String = indentUnit) -> EditResult {
         let lines = selectedLines(in: ns, selection: selection)
         let blocks = CodeBlocks.find(in: ns)
         if selection.length == 0, let role = CodeBlocks.role(ofLineAt: lines[0].range.location, in: blocks) {
@@ -123,15 +123,15 @@ public enum MarkdownEditing {
         return EditResult(edits: edits, selection: mapSelection(selection, through: edits))
     }
 
-    /// Shift-Tab. In code: removes up to two leading spaces (never tabs, no renumbering).
-    public static func outdent(in ns: NSString, selection: NSRange) -> EditResult {
+    /// Shift-Tab. Removes up to one indent unit of leading spaces (in code: never tabs, no renumbering).
+    public static func outdent(in ns: NSString, selection: NSRange, unit: String = indentUnit) -> EditResult {
         let lines = selectedLines(in: ns, selection: selection)
         let blocks = CodeBlocks.find(in: ns)
         var edits: [TextEdit] = []
         for l in lines {
             let s = ns.substring(with: l.range) as NSString
             var k = 0
-            while k < 2, k < s.length, s.character(at: k) == 0x20 { k += 1 }
+            while k < unit.utf16.count, k < s.length, s.character(at: k) == 0x20 { k += 1 }
             if CodeBlocks.role(ofLineAt: l.range.location, in: blocks) != nil {
                 if k > 0 { edits.append(TextEdit(range: NSRange(location: l.range.location, length: k), replacement: "")) }
                 continue
@@ -293,13 +293,13 @@ public enum MarkdownEditing {
 
     // MARK: Paste
 
-    public static func sanitizePaste(_ s: String) -> String {
-        normalizeLineEndings(s).replacingOccurrences(of: "\t", with: indentUnit)
+    public static func sanitizePaste(_ s: String, unit: String = indentUnit) -> String {
+        normalizeLineEndings(s).replacingOccurrences(of: "\t", with: unit)
     }
 
     /// Paste into a code block: verbatim except CRLF / CR → LF (tabs stay tabs).
-    public static func sanitizePaste(_ s: String, inCode: Bool) -> String {
-        inCode ? normalizeLineEndings(s) : sanitizePaste(s)
+    public static func sanitizePaste(_ s: String, inCode: Bool, unit: String = indentUnit) -> String {
+        inCode ? normalizeLineEndings(s) : sanitizePaste(s, unit: unit)
     }
 
     public static func normalizeLineEndings(_ s: String) -> String {

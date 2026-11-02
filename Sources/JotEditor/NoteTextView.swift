@@ -42,6 +42,19 @@ public final class NoteTextView: NSTextView {
         super.insertNewline(sender)
     }
 
+    /// Down on the last visible line / ⌘↓ with a collapsed section at the end: the caret goes to
+    /// a visible line after it (nothing expands).
+    public override func moveDown(_ sender: Any?) {
+        if !hasMarkedText(), controller?.moveDownIntoFinalFold() == true { return }
+        if !hasMarkedText() { controller?.expandTruncatedBelowCaret() }
+        super.moveDown(sender)
+    }
+
+    public override func moveToEndOfDocument(_ sender: Any?) {
+        if !hasMarkedText(), controller?.moveBelowFinalFold(truncated: false) == true { return }
+        super.moveToEndOfDocument(sender)
+    }
+
     public override func insertTab(_ sender: Any?) {
         if !hasMarkedText(), controller?.handleIndent(outdent: false) == true { return }
         super.insertTab(sender)
