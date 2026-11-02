@@ -1,0 +1,2 @@
+import JotEditor
+print("Jot")
