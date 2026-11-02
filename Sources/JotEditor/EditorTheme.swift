@@ -257,6 +257,8 @@ public struct EditorTheme: Equatable {
     func inlineCodeFont(for base: NSFont) -> NSFont { .monospacedSystemFont(ofSize: ((base.pointSize * 0.9) * 2).rounded() / 2, weight: .regular) }
     /// Left indent of quote text (the bar sits in it).
     var quoteIndent: CGFloat { (font.pointSize * 1.1).rounded() }
+    /// Room between quote text and the copy chip at the column's right edge.
+    static let copyChipGap: CGFloat = 8
     /// Panel padding: how far the code panel reaches into the gutter / past the column on each side.
     static let codePanelOutset: CGFloat = 10
     /// Extra spacing below a long block's last visible line, where its "Show more / less" footer draws.

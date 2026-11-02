@@ -271,6 +271,8 @@ public final class MarkdownStyler {
         let para = paragraphStyle(headIndent: headIndent, role: role)
         if quoteBody, let m = para.mutableCopy() as? NSMutableParagraphStyle {
             m.firstLineHeadIndent = headIndent
+            // Wrap short of the copy chip at the column's right edge (always, so text doesn't reflow on hover).
+            m.tailIndent = -(JotLayoutManager.copyButtonSide + EditorTheme.copyChipGap)
             storage.setAttributes([.font: baseFont, .foregroundColor: textColor, .paragraphStyle: m, .jotQuote: true], range: info.enclosingRange)
         } else {
             storage.setAttributes([.font: baseFont, .foregroundColor: textColor, .paragraphStyle: para], range: info.enclosingRange)
