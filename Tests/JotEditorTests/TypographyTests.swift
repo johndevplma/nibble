@@ -278,3 +278,17 @@ import Testing
         #expect(c.font(at: 7).pointSize == body)
     }
 }
+
+@MainActor @Suite struct IndentWidthTests {
+    @Test func indentLevelIsTwoRealSpaces() {
+        let (c, _) = makeEditor("T\n- a\n  - b\n    - c")
+        let space = (" " as NSString).size(withAttributes: [.font: c.theme.font]).width
+        // Leading spaces are not stretched.
+        let kern = (c.storage.attribute(.kern, at: 6, effectiveRange: nil) as? CGFloat) ?? 0
+        #expect(abs(kern) < 0.001)
+        // Wrapped lines hang under the item text: indent + marker.
+        let marker = c.para(at: 2).headIndent
+        #expect(abs(c.para(at: 8).headIndent - (2 * space + marker)) < 0.5)
+        #expect(abs(c.para(at: 14).headIndent - (4 * space + marker)) < 0.5)
+    }
+}
