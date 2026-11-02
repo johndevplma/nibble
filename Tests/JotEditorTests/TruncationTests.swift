@@ -210,4 +210,41 @@ private func quote(_ n: Int) -> String { "T\n" + (1...n).map { "> q\($0)" }.join
             #expect(footer.minY >= max(fence.maxY, a8.maxY) - 0.5, "\(tail.debugDescription): footer \(footer) fence \(fence) a8 \(a8)")
         }
     }
+
+    @Test func blockArrivingFromOtherEditorOpensTruncated() {
+        let d = MemDoc("T\nintro")
+        let (main, _) = makeEditor("T\nintro", doc: d)
+        let (pop, _) = makeEditor("T\nintro", doc: d)
+        pop.caret(2)
+        // Pasted in the main window: arrives whole in the popover.
+        main.caret(main.string.utf16.count)
+        main.type("\n" + code(9).dropFirst(2))
+        #expect(main.truncated().isEmpty)                    // pasted where you are: not hidden under you
+        #expect(pop.string == main.string)
+        #expect(pop.truncated() == ["line7\nline8\nline9\n```\n"])   // the other editor: like on load
+    }
+
+    @Test func blockGrowingInOtherEditorTruncatesThereOnly() {
+        let d = MemDoc(code(6))
+        let (main, _) = makeEditor(code(6), doc: d)
+        let (pop, _) = makeEditor(code(6), doc: d)
+        pop.caret(pop.off("after"))
+        main.caret(main.off("line6") + 5)
+        main.textView.insertNewline(nil)
+        main.type("line7")
+        #expect(main.truncated().isEmpty)                    // the typist keeps seeing it
+        #expect(pop.truncated() == ["line7\n```\n"])
+    }
+
+    @Test func expandedBlockStaysExpandedWhenOtherEditorEditsElsewhere() {
+        let d = MemDoc(code(9))
+        let (main, _) = makeEditor(code(9), doc: d)
+        let (pop, _) = makeEditor(code(9), doc: d)
+        pop.toggleTruncation(pop.styler.longBlocks(pop.storage)[0])      // Show all in the popover
+        #expect(pop.truncated().isEmpty)
+        main.caret(main.off("after") + 5)
+        main.type(" more")
+        #expect(pop.string == main.string)
+        #expect(pop.truncated().isEmpty)                     // your choice is kept
+    }
 }
