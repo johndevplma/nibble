@@ -33,11 +33,18 @@ public struct HeadingMarker: Equatable, Sendable {
     public var range: NSRange
 }
 
+/// `**bold**` / `__bold__`, `*italic*` / `_italic_` and `~~strike~~` share a style per kind; the
+/// span's open/close ranges carry the actual delimiter.
 public enum InlineStyle: Equatable, Sendable { case bold, italic, strikethrough
     /// `` `code` `` (single backticks; the content is not parsed further).
     case code
+    /// `[text](url)`: openRange = `[`, closeRange = `](url)`, `InlineSpan.url` = the url.
+    case link
+    /// A bare `http://` / `https://` URL: empty open/close ranges, content = the URL.
+    case url
+    /// What ⌘B / ⌘I / ⌘⇧X insert.
     public var delimiter: String {
-        switch self { case .bold: "**"; case .italic: "*"; case .strikethrough: "~~"; case .code: "`" }
+        switch self { case .bold: "**"; case .italic: "*"; case .strikethrough: "~~"; case .code: "`"; case .link, .url: "" }
     }
 }
 
@@ -47,6 +54,8 @@ public struct InlineSpan: Equatable, Sendable {
     public var range: NSRange
     public var openRange: NSRange
     public var closeRange: NSRange
+    /// `.link` / `.url`: the URL text (relative to the line start).
+    public var url: NSRange? = nil
     public var contentRange: NSRange { NSRange(location: NSMaxRange(openRange), length: closeRange.location - NSMaxRange(openRange)) }
 }
 
@@ -71,6 +80,9 @@ public struct ParsedLine: Equatable, Sendable {
     /// Set when the line belongs to a fenced code block (see `CodeBlocks`). Code lines have no
     /// marker, heading, quote or spans: their text is literal.
     public var code: CodeLineRole? = nil
+    /// A thematic break (`---`, `***`, `___`, spaces allowed between, column 0). No marker, no spans.
+    /// Setext headings aren't supported: `---` under a text line is always a rule.
+    public var isRule: Bool = false
     public var isQuote: Bool { quote != nil }
     public var isCode: Bool { code != nil }
 }
@@ -88,6 +100,9 @@ public enum MarkdownParser {
             let c = ns.character(at: indent)
             if c == 0x20 || c == 0x09 { indent += 1 } else { break }
         }
+        if indent == 0, isRule(ns) {
+            return ParsedLine(indentLength: 0, marker: nil, spans: [], length: len, isBlank: false, isRule: true)
+        }
         if indent == 0, let h = parseHeading(ns) {
             let spans = parseInline(ns, from: NSMaxRange(h.range), to: len)
             return ParsedLine(indentLength: 0, marker: nil, heading: h, spans: spans, length: len, isBlank: false)
@@ -100,6 +115,24 @@ public enum MarkdownParser {
         let contentStart = indent + (marker?.range.length ?? 0)
         let spans = parseInline(ns, from: contentStart, to: len)
         return ParsedLine(indentLength: indent, marker: marker, spans: spans, length: len, isBlank: indent == len)
+    }
+
+    /// A line taken as plain text: no markers, no spans (e.g. a `---` title line).
+    public static func plainText(_ ns: NSString) -> ParsedLine {
+        ParsedLine(indentLength: 0, marker: nil, spans: [], length: ns.length, isBlank: ns.length == 0)
+    }
+
+    /// 3+ of the same `-`, `*` or `_` from offset 0, with only spaces/tabs between and after.
+    static func isRule(_ ns: NSString) -> Bool {
+        guard ns.length >= 3 else { return false }
+        let ch = ns.character(at: 0)
+        guard ch == 0x2D || ch == 0x2A || ch == 0x5F else { return false }
+        var n = 0
+        for k in 0..<ns.length {
+            let c = ns.character(at: k)
+            if c == ch { n += 1 } else if !isSpace(c) { return false }
+        }
+        return n >= 3
     }
 
     /// `#{1,6} ` at offset 0 (the space is required).
@@ -155,76 +188,132 @@ public enum MarkdownParser {
 
     static func isSpace(_ c: unichar) -> Bool { c == 0x20 || c == 0x09 }
 
-    /// Line-local inline parser for `**bold**`, `*italic*`, `~~strike~~` (nestable) and `` `code` ``
-    /// (not nestable: nothing inside a code span is parsed).
+    static func isAlnum(_ c: unichar) -> Bool {
+        guard let u = Unicode.Scalar(c) else { return true }  // surrogate halves: part of a letter-like character
+        return CharacterSet.alphanumerics.contains(u)
+    }
+
+    /// Line-local inline parser: `**bold**` / `__bold__`, `*italic*` / `_italic_`, `~~strike~~`
+    /// (nestable), `[text](url)` (text parsed further), bare http(s) URLs and `` `code` `` (nothing
+    /// inside parsed). Underscores only open when not preceded by a letter/digit and only close when
+    /// not followed by one, so `snake_case_name` stays plain.
     public static func parseInline(_ ns: NSString, from start: Int, to end: Int) -> [InlineSpan] {
         var spans: [InlineSpan] = []
         var i = start
+        func take(_ s: InlineSpan, nested: Bool = true) {
+            spans.append(s)
+            if nested { spans += parseInline(ns, from: s.contentRange.location, to: NSMaxRange(s.contentRange)) }
+            i = NSMaxRange(s.range)
+        }
         while i < end {
             let c = ns.character(at: i)
             if c == 0x60 /* ` */ {
-                if let s = codeSpan(ns, at: i, end: end) { spans.append(s); i = NSMaxRange(s.range); continue }
+                if let s = codeSpan(ns, at: i, end: end) { take(s, nested: false); continue }
                 i = backtickRunEnd(ns, at: i, end: end); continue
             }
-            if c == 0x7E, hasPrefix(ns, "~~", at: i), let s = closeSpan(ns, .strikethrough, at: i, end: end) {
-                spans.append(s); spans += parseInline(ns, from: s.contentRange.location, to: NSMaxRange(s.contentRange)); i = NSMaxRange(s.range); continue
-            }
-            if c == 0x2A {
-                if hasPrefix(ns, "**", at: i) {
-                    if let s = closeSpan(ns, .bold, at: i, end: end) {
-                        spans.append(s); spans += parseInline(ns, from: s.contentRange.location, to: NSMaxRange(s.contentRange)); i = NSMaxRange(s.range); continue
-                    }
-                    // Unmatched "**": try "*" + italic starting at the second star.
-                    if let s = closeSpan(ns, .italic, at: i, end: end) {
-                        spans.append(s); spans += parseInline(ns, from: s.contentRange.location, to: NSMaxRange(s.contentRange)); i = NSMaxRange(s.range); continue
-                    }
+            if c == 0x5B /* [ */, let s = linkSpan(ns, at: i, end: end) { take(s); continue }
+            if c == 0x68 /* h */, let s = bareURL(ns, at: i, end: end) { take(s, nested: false); continue }
+            if c == 0x7E, hasPrefix(ns, "~~", at: i), let s = closeSpan(ns, .strikethrough, 0x7E, at: i, end: end) { take(s); continue }
+            if c == 0x2A || c == 0x5F {
+                var run = i
+                while run < end, ns.character(at: run) == c { run += 1 }
+                // Intraword underscore: not an opener.
+                if c == 0x5F, i > 0, isAlnum(ns.character(at: i - 1)) { i = run; continue }
+                if i + 1 < end, ns.character(at: i + 1) == c {
+                    if let s = closeSpan(ns, .bold, c, at: i, end: end) { take(s); continue }
+                    // Unmatched double: try a single-delimiter italic.
+                    if let s = closeSpan(ns, .italic, c, at: i, end: end) { take(s); continue }
                     i += 2; continue
                 }
-                if let s = closeSpan(ns, .italic, at: i, end: end) {
-                    spans.append(s); spans += parseInline(ns, from: s.contentRange.location, to: NSMaxRange(s.contentRange)); i = NSMaxRange(s.range); continue
-                }
+                if let s = closeSpan(ns, .italic, c, at: i, end: end) { take(s); continue }
             }
             i += 1
         }
         return spans.sorted { $0.range.location < $1.range.location }
     }
 
-    /// Content must contain something other than delimiter stars ("****" is not a span).
-    static func hasRealContent(_ ns: NSString, _ from: Int, _ to: Int) -> Bool {
-        for k in from..<max(from, to) where ns.character(at: k) != 0x2A { return true }
+    /// Content must contain something other than the delimiter character ("****" is not a span).
+    static func hasRealContent(_ ns: NSString, _ from: Int, _ to: Int, _ ch: unichar = 0x2A) -> Bool {
+        for k in from..<max(from, to) where ns.character(at: k) != ch { return true }
         return false
     }
 
-    static func closeSpan(_ ns: NSString, _ style: InlineStyle, at i: Int, end: Int) -> InlineSpan? {
-        let d = style.delimiter
-        let dl = (d as NSString).length
+    /// The span opened by `style`'s delimiter (made of `ch`) at `i`, if it closes on this line.
+    static func closeSpan(_ ns: NSString, _ style: InlineStyle, _ ch: unichar, at i: Int, end: Int) -> InlineSpan? {
+        let dl = style == .italic ? 1 : 2
+        let d = String(repeating: Character(Unicode.Scalar(ch)!), count: dl)
         let cs = i + dl
         guard cs < end, !isSpace(ns.character(at: cs)) else { return nil }
+        func closes(at j: Int, length: Int) -> Bool {
+            guard !isSpace(ns.character(at: j - 1)), hasRealContent(ns, cs, j, ch) else { return false }
+            if ch == 0x5F, j + length < ns.length, isAlnum(ns.character(at: j + length)) { return false }  // intraword
+            return true
+        }
         var j = cs + 1
         while j + dl <= end {
             let c = ns.character(at: j)
-            // Delimiters inside a code span don't count.
+            // Delimiters inside a code span or a link don't count.
             if c == 0x60, let code = codeSpan(ns, at: j, end: end) { j = NSMaxRange(code.range); continue }
-            if style == .italic, c == 0x2A {
-                if hasPrefix(ns, "**", at: j) {
+            if c == 0x5B, let link = linkSpan(ns, at: j, end: end) { j = NSMaxRange(link.range); continue }
+            if style == .italic, c == ch {
+                if j + 1 < end, ns.character(at: j + 1) == ch {
                     // Nested bold inside italic: skip over a matched bold pair.
-                    if let inner = closeSpan(ns, .bold, at: j, end: end) { j = NSMaxRange(inner.range); continue }
-                    // "**" closing italic + something else: treat first star as the closer.
+                    if let inner = closeSpan(ns, .bold, ch, at: j, end: end) { j = NSMaxRange(inner.range); continue }
+                    // A double closing italic + something else: the first delimiter is the closer.
                 }
-                if !isSpace(ns.character(at: j - 1)), hasRealContent(ns, cs, j) {
+                if closes(at: j, length: 1) {
                     return InlineSpan(style: .italic, range: NSRange(location: i, length: j + 1 - i),
                                       openRange: NSRange(location: i, length: 1), closeRange: NSRange(location: j, length: 1))
                 }
-            } else if style != .italic, hasPrefix(ns, d, at: j), !isSpace(ns.character(at: j - 1)), hasRealContent(ns, cs, j) {
-                // For bold, prefer the last star of a "***" run so "**a *b***" closes correctly.
+            } else if style != .italic, hasPrefix(ns, d, at: j) {
+                // For bold, prefer the last delimiter of a "***" run so "**a *b***" closes correctly.
                 var close = j
-                if style == .bold { while close + dl < end, ns.character(at: close + dl) == 0x2A { close += 1 } }
-                return InlineSpan(style: style, range: NSRange(location: i, length: close + dl - i),
-                                  openRange: NSRange(location: i, length: dl), closeRange: NSRange(location: close, length: dl))
+                if style == .bold { while close + dl < end, ns.character(at: close + dl) == ch { close += 1 } }
+                if closes(at: close, length: dl) {
+                    return InlineSpan(style: style, range: NSRange(location: i, length: close + dl - i),
+                                      openRange: NSRange(location: i, length: dl), closeRange: NSRange(location: close, length: dl))
+                }
             }
             j += 1
         }
         return nil
+    }
+
+    /// `[text](url)` starting at `i`: non-empty text without `[`/`]`, url without spaces (may be empty).
+    static func linkSpan(_ ns: NSString, at i: Int, end: Int) -> InlineSpan? {
+        guard i < end, ns.character(at: i) == 0x5B else { return nil }
+        var j = i + 1
+        while j < end, ns.character(at: j) != 0x5D {
+            if ns.character(at: j) == 0x5B { return nil }
+            j += 1
+        }
+        guard j < end, j > i + 1, j + 1 < end, ns.character(at: j + 1) == 0x28 /* ( */ else { return nil }
+        var k = j + 2
+        while k < end, ns.character(at: k) != 0x29 /* ) */ {
+            if isSpace(ns.character(at: k)) { return nil }
+            k += 1
+        }
+        guard k < end else { return nil }
+        return InlineSpan(style: .link, range: NSRange(location: i, length: k + 1 - i),
+                          openRange: NSRange(location: i, length: 1), closeRange: NSRange(location: j, length: k + 1 - j),
+                          url: NSRange(location: j + 2, length: k - j - 2))
+    }
+
+    static let urlTrailingPunctuation: Set<unichar> = Set(".,;:!?)'\"".utf16)
+
+    /// A bare `http://` / `https://` URL at `i` (not preceded by a letter/digit): runs to the next
+    /// space, minus trailing punctuation.
+    static func bareURL(_ ns: NSString, at i: Int, end: Int) -> InlineSpan? {
+        let scheme: Int
+        if hasPrefix(ns, "https://", at: i) { scheme = 8 } else if hasPrefix(ns, "http://", at: i) { scheme = 7 } else { return nil }
+        if i > 0, isAlnum(ns.character(at: i - 1)) { return nil }
+        var j = i + scheme
+        while j < end, !isSpace(ns.character(at: j)) { j += 1 }
+        while j > i + scheme, urlTrailingPunctuation.contains(ns.character(at: j - 1)) { j -= 1 }
+        guard j > i + scheme else { return nil }
+        let r = NSRange(location: i, length: j - i)
+        return InlineSpan(style: .url, range: r, openRange: NSRange(location: i, length: 0),
+                          closeRange: NSRange(location: j, length: 0), url: r)
     }
 }
 

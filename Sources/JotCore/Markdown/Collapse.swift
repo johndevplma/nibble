@@ -59,6 +59,12 @@ public enum InlineReveal {
     public static func hiddenMarkerRanges(_ line: ParsedLine, lineStart: Int, selection: NSRange?) -> [NSRange] {
         var out: [NSRange] = []
         guard !line.isCode else { return out }
+        if line.isRule {
+            // The whole `---` hides (a hairline is drawn) unless the selection touches the line.
+            let abs = NSRange(location: lineStart, length: line.length)
+            if selection.map({ !isRevealed(abs, selection: $0) }) ?? true { out.append(abs) }
+            return out
+        }
         for m in [line.heading?.range, line.quote].compactMap({ $0 }) {
             let abs = NSRange(location: lineStart + m.location, length: m.length)
             if selection.map({ !isRevealed(abs, selection: $0) }) ?? true { out.append(abs) }
@@ -66,8 +72,9 @@ public enum InlineReveal {
         for s in line.spans {
             let abs = NSRange(location: lineStart + s.range.location, length: s.range.length)
             if let sel = selection, isRevealed(abs, selection: sel) { continue }
-            out.append(NSRange(location: lineStart + s.openRange.location, length: s.openRange.length))
-            out.append(NSRange(location: lineStart + s.closeRange.location, length: s.closeRange.length))
+            for d in [s.openRange, s.closeRange] where d.length > 0 {   // bare URLs hide nothing
+                out.append(NSRange(location: lineStart + d.location, length: d.length))
+            }
         }
         return out
     }

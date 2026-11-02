@@ -17,6 +17,8 @@ extension NSAttributedString.Key {
     static let jotCode = NSAttributedString.Key("jotCode")
     /// On every quote line (not the title). Consecutive lines form one run = one bar.
     static let jotQuote = NSAttributedString.Key("jotQuote")
+    /// On a horizontal-rule line: NSNumber(line start). The layout manager draws the hairline.
+    static let jotRule = NSAttributedString.Key("jotRule")
 }
 
 enum MarkerDecoration: Int {
@@ -59,6 +61,8 @@ public struct EditorColors: Equatable {
             return c.withAlphaComponent(c.alphaComponent * (dark ? 0.075 : 0.05))
         }
     }
+    /// Horizontal rule hairline.
+    var ruleInk: NSColor { Self.alpha(secondaryInk, 0.4) }
     /// Quote bar: secondary ink, softened (calm in both appearances; no accent).
     var quoteBar: NSColor { Self.alpha(secondaryInk, 0.5) }
     /// Selection background: accent at an alpha that reads on paper in both appearances.
