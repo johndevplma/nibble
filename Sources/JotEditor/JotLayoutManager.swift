@@ -115,6 +115,14 @@ final class JotLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         return true
     }
 
+    /// Inside a collapsed heading / list section. A fold always hides whole blocks (a code block or
+    /// quote lies entirely inside a section), so a block whose start is folded draws no panel, bar,
+    /// footer, fade or copy chip.
+    func isFolded(_ i: Int) -> Bool {
+        guard let s = textStorage, i >= 0, i < s.length else { return false }
+        return s.attribute(.jotFolded, at: i, effectiveRange: nil) != nil
+    }
+
     /// Folded (`.jotFolded`) or truncated (`.jotTruncated`) text: null glyphs, zero-height lines, no decorations.
     func isCollapsedText(at i: Int) -> Bool {
         guard let s = textStorage, i >= 0, i < s.length else { return false }
@@ -146,7 +154,7 @@ final class JotLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                     guard v != nil else { return }
                     var full = r
                     _ = storage.attribute(key, at: r.location, longestEffectiveRange: &full, in: all)
-                    guard drawn.insert(full.location).inserted else { return }
+                    guard drawn.insert(full.location).inserted, !isFolded(full.location) else { return }
                     if key == .jotCode {
                         let panel = codePanelRect(full, origin: origin)
                         colors.codePanel.setFill()
@@ -360,7 +368,7 @@ final class JotLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     /// Footer hit/draw rect (view coordinates) for the long block whose last visible line starts at
     /// `lineStart`: in the extra spacing below that line, at the text column's start. `.zero` if none.
     func truncationFooterRect(forLineAt lineStart: Int, origin: NSPoint) -> NSRect {
-        guard let storage = textStorage, lineStart < storage.length,
+        guard let storage = textStorage, lineStart < storage.length, !isFolded(lineStart),
               let n = storage.attribute(.jotTruncFooter, at: lineStart, effectiveRange: nil) as? NSNumber else { return .zero }
         var line = NSRange()
         _ = storage.attribute(.jotTruncFooter, at: lineStart, longestEffectiveRange: &line, in: NSRange(location: 0, length: storage.length))
@@ -472,7 +480,7 @@ final class JotLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                 guard v != nil else { return }
                 var full = r
                 _ = storage.attribute(key, at: r.location, longestEffectiveRange: &full, in: all)
-                guard copyButtonBlocks.contains(full.location), drawn.insert(full.location).inserted else { return }
+                guard copyButtonBlocks.contains(full.location), drawn.insert(full.location).inserted, !isFolded(full.location) else { return }
                 let copied = copiedBlock == full.location
                 drawCopyButton(in: copyButtonRect(full, code: key == .jotCode, origin: origin), copied: copied,
                                iconScale: copied ? copiedIconScale() : 1)
