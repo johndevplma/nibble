@@ -171,4 +171,24 @@ private func quote(_ n: Int) -> String { "T\n" + (1...n).map { "> q\($0)" }.join
         #expect(e.truncated().isEmpty)
         #expect(e.textView.selectedRange().location == text.utf16.count)
     }
+
+    @Test func blockInsideCollapsedSectionDrawsNothing() {
+        func render(_ hidden: String) -> (NoteEditorController, Data) {
+            let text = "T\n## S\n" + hidden + "\n## N\nafter"
+            let (c, _) = makeEditor(text, collapsed: [CollapsedLine(line: 1, text: "## S")])
+            c.caret(c.off("after"))
+            c.layout.ensureLayout(for: c.textView.textContainer!)
+            let r = NSRect(x: 0, y: 0, width: c.textView.bounds.width, height: 300)
+            let rep = c.textView.bitmapImageRepForCachingDisplay(in: r)!
+            c.textView.cacheDisplay(in: r, to: rep)
+            return (c, rep.tiffRepresentation!)
+        }
+        let code = "```\n" + (1...10).map { "line\($0)" }.joined(separator: "\n") + "\n```"
+        let (c, withBlock) = render(code)
+        let (_, plain) = render((1...12).map { "p\($0)" }.joined(separator: "\n"))
+        #expect(withBlock == plain)                 // no panel / footer / fade over the collapsed heading
+        let b = c.styler.longBlocks(c.storage)[0]
+        #expect(c.layout.truncationFooterRect(forLineAt: b.visibleLast.range.location, origin: c.textView.textContainerOrigin) == .zero)
+        #expect(c.truncationFooter(at: NSPoint(x: 40, y: 80)) == nil)
+    }
 }
