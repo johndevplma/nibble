@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 CONFIG=${CONFIG:-debug}
 swift build -c $CONFIG --product Jot
 BIN=$(swift build -c $CONFIG --show-bin-path)/Jot
-OUTDIR=${OUT:-build}
+OUTDIR=$PWD/${OUT:-build}   # absolute: actool resolves relative paths elsewhere
 APP=$OUTDIR/Jot.app
 rm -rf "$APP"
 mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
@@ -16,7 +16,7 @@ cp Resources/Info.plist $APP/Contents/Info.plist
 # BUNDLE_ID gives test builds their own identity (so automation never targets an installed Jot).
 [[ -n $BUNDLE_ID ]] && /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" $APP/Contents/Info.plist
 PARTIAL=$OUTDIR/actool-partial.plist
-xcrun actool Resources/AppIcon.icon Resources/Assets.xcassets \
+xcrun actool $PWD/Resources/AppIcon.icon $PWD/Resources/Assets.xcassets \
   --compile $APP/Contents/Resources \
   --platform macosx --minimum-deployment-target 26.0 --target-device mac \
   --app-icon AppIcon --include-all-app-icons \
@@ -31,4 +31,4 @@ for key in CFBundleIconName CFBundleIconFile; do
   /usr/libexec/PlistBuddy -c "Add :$key string $val" $APP/Contents/Info.plist
 done
 codesign --force --sign - $APP >/dev/null 2>&1
-echo "$PWD/$APP"
+echo "$APP"
