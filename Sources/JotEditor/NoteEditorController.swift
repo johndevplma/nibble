@@ -162,9 +162,16 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         storage.setAttributedString(NSAttributedString(string: doc?.text ?? ""))
         applyCollapsed(collapsed)
         storage.endEditing()
+        // Folds are recomputed from the structure on (re)open; while open they are a snapshot.
+        styler.applyStructuralFolds(storage)
         isAutoFormatting = false
         pendingEdited = nil
         restyleAll()
+        textView.setSelectedRange(NSRange(location: initialCaret(), length: 0))
+        // Long blocks open truncated each time a note is loaded (view state, not saved).
+        styler.truncateLongBlocks(storage)
+        styler.refreshTruncation(storage, selection: textView.selectedRange())
+        redisplayAfterFoldChange()
         lastCollapsed = currentCollapsedLines()
         textView.setSelectedRange(NSRange(location: initialCaret(), length: 0))
         textView.isEditable = doc != nil
@@ -193,7 +200,8 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
 
     func restyleAll() {
         styler.styleAll(storage, selection: textView.selectedRange())
-        styler.refreshFolds(storage)
+        styler.normalizeFolds(storage)
+        styler.refreshTruncation(storage, selection: textView.selectedRange())
         lastFenceCount = CodeBlocks.fenceCandidates(in: storage.string as NSString).count
         updateTypingAttributes()
         updateCopyButtons()
@@ -251,13 +259,8 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
             let line = TextLines.lineRange(in: ns, at: sel.location)
             if sel.location == NSMaxRange(line.range), storage.length > 0,
                storage.attribute(.jotCollapsed, at: min(line.range.location, storage.length - 1), effectiveRange: nil) != nil,
-               let kids = MarkdownStyler.childrenRange(ns, parent: line) {
-                var end = NSMaxRange(kids)
-                var ins = r.edits[0].replacement
-                if end > 0, ns.character(at: end - 1) == 0x0A { end -= 1 }  // insert before the last child's newline
-                else { ins = r.edits[0].replacement }
-                r = EditResult(edits: [TextEdit(range: NSRange(location: end, length: 0), replacement: ins)],
-                               selection: NSRange(location: end + (ins as NSString).length, length: 0))
+               let fold = styler.liveFold(storage, parent: line) {
+                r = insertion(after: fold, line: r.edits[0].replacement, in: ns)
             }
         }
         apply(r, actionName: nil)
@@ -265,27 +268,103 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         return true
     }
 
-    /// Return at the end of a collapsed heading: the new line goes after the hidden section. Every
-    /// line before the next same-or-higher heading belongs to the section, so the new line would be
-    /// hidden too; the heading is expanded so the caret stays visible.
+    /// Return at the end of a collapsed heading: a new visible line right after what it hides;
+    /// the heading stays collapsed (live folds never grow, so the new line stays visible).
     func returnAfterCollapsedHeading(_ ns: NSString, _ sel: NSRange) -> EditResult? {
         guard sel.length == 0, storage.length > 0 else { return nil }
         let line = TextLines.lineRange(in: ns, at: sel.location)
         guard sel.location == NSMaxRange(line.range), line.range.location > 0,
               storage.attribute(.jotCollapsed, at: min(line.range.location, storage.length - 1), effectiveRange: nil) != nil,
               MarkdownParser.parse(ns.substring(with: line.range) as NSString).isHeading,
-              let kids = MarkdownStyler.childrenRange(ns, parent: line) else { return nil }
-        toggleCollapse(lineAt: line)   // expand (records the change for persistence)
-        var end = NSMaxRange(kids)
-        if end > 0, ns.character(at: end - 1) == 0x0A { end -= 1 }  // before the last child's newline
-        return EditResult(edits: [TextEdit(range: NSRange(location: end, length: 0), replacement: "\n")],
-                          selection: NSRange(location: end + 1, length: 0))
+              let fold = styler.liveFold(storage, parent: line) else { return nil }
+        return insertion(after: fold, line: "\n", in: ns)
+    }
+
+    /// Inserts `text` (a line break + the new line's start) as a new line after the hidden range
+    /// `fold`, outside it: at the start of the next line when the fold ends with a line break,
+    /// else (a fold reaching the end without one) at the end, where the break joins the fold.
+    func insertion(after fold: NSRange, line text: String, in ns: NSString) -> EditResult {
+        let end = NSMaxRange(fold)
+        if end > 0, ns.character(at: end - 1) == 0x0A {
+            let body = String(text.dropFirst())
+            return EditResult(edits: [TextEdit(range: NSRange(location: end, length: 0), replacement: body + "\n")],
+                              selection: NSRange(location: end + (body as NSString).length, length: 0))
+        }
+        return EditResult(edits: [TextEdit(range: NSRange(location: end, length: 0), replacement: text)],
+                          selection: NSRange(location: end + (text as NSString).length, length: 0))
+    }
+
+    // MARK: End of document after a fold
+
+    /// The hidden range (a fold, or with `truncated` also a truncated block's tail) that reaches
+    /// the end of the document. Keyboard moves pass `truncated: false`: arrowing into a truncated
+    /// tail expands the block instead.
+    func finalFold(truncated: Bool = true) -> NSRange? {
+        let hidden = MarkdownStyler.union(styler.foldedRuns(storage) + (truncated ? styler.runs(of: .jotTruncated, storage) : []))
+        guard let f = hidden.last, NSMaxRange(f) == storage.length else { return nil }
+        return f
+    }
+
+    /// Puts the caret on a visible line after a fold that reaches the end of the document,
+    /// without expanding it: the empty last line when the fold ends with a line break, else a
+    /// line break is added (one undoable edit) and joins the fold. False when no fold reaches the end.
+    @discardableResult
+    func moveBelowFinalFold(truncated: Bool = true) -> Bool {
+        guard let f = finalFold(truncated: truncated) else { return false }
+        let ns = storage.string as NSString
+        if ns.character(at: NSMaxRange(f) - 1) == 0x0A {
+            textView.setSelectedRange(NSRange(location: storage.length, length: 0))
+        } else {
+            guard textView.isEditable else { return false }
+            apply(EditResult(edits: [TextEdit(range: NSRange(location: storage.length, length: 0), replacement: "\n")],
+                             selection: NSRange(location: storage.length + 1, length: 0)), actionName: nil)
+        }
+        textView.scrollRangeToVisible(textView.selectedRange())
+        return true
+    }
+
+    /// Down arrow on the last visible line of a truncated block: its next line is hidden, so the
+    /// block expands first (the caret then moves onto that line).
+    func expandTruncatedBelowCaret() {
+        let sel = textView.selectedRange()
+        guard sel.length == 0 else { return }
+        let ns = storage.string as NSString
+        let line = TextLines.lineRange(in: ns, at: min(sel.location, ns.length))
+        for b in styler.longBlocks(storage) where styler.isTruncated(storage, b) && b.visibleLast.range.location == line.range.location {
+            styler.setTruncated(storage, b, false)
+            styler.refreshTruncation(storage, selection: sel)
+            redisplayAfterFoldChange()
+            // moveDown: works from line geometry, which must be current.
+            if let tc = textView.textContainer { layout.ensureLayout(for: tc) }
+        }
+    }
+
+    /// Down arrow on the last visible line (everything after it hidden by a final fold).
+    func moveDownIntoFinalFold() -> Bool {
+        let sel = textView.selectedRange()
+        guard let f = finalFold(truncated: false), f.location > 0, sel.location < f.location else { return false }
+        // Only from the last line fragment before the fold (a wrapped line moves down normally first).
+        layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: f.location))
+        let caretGlyph = layout.glyphIndexForCharacter(at: min(sel.location, f.location - 1))
+        let lastGlyph = layout.glyphIndexForCharacter(at: f.location - 1)
+        guard layout.lineFragmentRect(forGlyphAt: caretGlyph, effectiveRange: nil) == layout.lineFragmentRect(forGlyphAt: lastGlyph, effectiveRange: nil) else { return false }
+        return moveBelowFinalFold(truncated: false)
+    }
+
+    /// Whether `point` (view coordinates) is below the last visible line, with a final fold.
+    func isBelowFinalFold(_ point: NSPoint) -> Bool {
+        guard let f = finalFold(), f.location > 0 else { return false }
+        layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: storage.length))
+        let g = layout.glyphIndexForCharacter(at: f.location - 1)
+        let line = layout.lineFragmentRect(forGlyphAt: g, effectiveRange: nil)
+        return point.y - textView.textContainerOrigin.y > line.maxY
     }
 
     func handleIndent(outdent: Bool) -> Bool {
         let ns = storage.string as NSString
         let sel = textView.selectedRange()
-        let r = outdent ? MarkdownEditing.outdent(in: ns, selection: sel) : MarkdownEditing.indent(in: ns, selection: sel)
+        let unit = theme.indentUnit
+        let r = outdent ? MarkdownEditing.outdent(in: ns, selection: sel, unit: unit) : MarkdownEditing.indent(in: ns, selection: sel, unit: unit)
         apply(r, actionName: outdent ? "Outdent" : "Indent")
         return true  // Tab never inserts a tab character
     }
@@ -361,7 +440,7 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         } else {
             guard let t = plain ?? Self.richText(pb)?.string else { return }
             if let r = MarkdownEditing.pasteLink(in: ns, selection: sel, pasted: t) { apply(r, actionName: "Paste"); return }
-            text = MarkdownEditing.sanitizePaste(t, inCode: false)
+            text = MarkdownEditing.sanitizePaste(t, inCode: false, unit: theme.indentUnit)
         }
         apply(EditResult(edits: [TextEdit(range: sel, replacement: text)],
                          selection: NSRange(location: sel.location + (text as NSString).length, length: 0)), actionName: "Paste")
@@ -415,7 +494,7 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
     /// Cursor for the pointer at `point`: a pointing hand over a showing copy button, or over a
     /// link while ⌘ is held; nil = the text view's normal cursor (I-beam).
     func cursor(at point: NSPoint, modifiers: NSEvent.ModifierFlags) -> NSCursor? {
-        if isOnCopyButton(point) { return .pointingHand }
+        if isOnCopyButton(point) || truncationFooter(at: point) != nil { return .pointingHand }
         if modifiers.contains(.command), link(atPoint: point) != nil { return .pointingHand }
         return nil
     }
@@ -547,6 +626,7 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
     func hover(at point: NSPoint?) {
         hoverPoint = point
         updateCopyButtons()
+        updateFooterHover()
     }
 
     /// Whether `point` is on a showing copy button.
@@ -575,11 +655,78 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         textView.window?.invalidateCursorRects(for: textView)
     }
 
+    // MARK: Long blocks (truncation)
+
+    /// Expands the truncated blocks whose hidden tail `range` touches (a caret inside it, or at
+    /// the end of a tail that ends the document without a line break when `caretAtEnd`).
+    @discardableResult
+    func expandTruncated(touching range: NSRange, caretAtEnd: Bool) -> Bool {
+        // Fast path (every keystroke moves the selection): nothing truncated at or around it.
+        let probe = NSRange(location: max(0, range.location - 1), length: range.length + 2)
+        guard !styler.runs(of: .jotTruncated, storage, in: probe).isEmpty else { return false }
+        var changed = false
+        for b in styler.longBlocks(storage) where styler.isTruncated(storage, b) {
+            let t = b.tail
+            let inside = range.length > 0 ? NSIntersectionRange(t, range).length > 0
+                : NSLocationInRange(range.location, t)
+                  || (caretAtEnd && range.location == NSMaxRange(t) && range.location == storage.length
+                      && (storage.string as NSString).character(at: range.location - 1) != 0x0A)
+            if inside { styler.setTruncated(storage, b, false); changed = true }
+        }
+        if changed {
+            styler.refreshTruncation(storage, selection: textView.selectedRange())
+            redisplayAfterFoldChange()
+        }
+        return changed
+    }
+
+    /// The long block whose footer is at `point` (view coordinates).
+    func truncationFooter(at point: NSPoint) -> MarkdownStyler.LongBlock? {
+        guard storage.length > 0 else { return nil }
+        let origin = textView.textContainerOrigin
+        for b in styler.longBlocks(storage) {
+            let line = styler.isTruncated(storage, b) ? b.visibleLast : b.last
+            layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: min(NSMaxRange(line.enclosingRange), storage.length)))
+            if layout.truncationFooterRect(forLineAt: line.range.location, origin: origin).contains(point) { return b }
+        }
+        return nil
+    }
+
+    /// "Show N more lines" / "Show less". A caret left inside the hidden tail moves to the end of
+    /// the last visible line.
+    func toggleTruncation(_ b: MarkdownStyler.LongBlock) {
+        let truncate = !styler.isTruncated(storage, b)
+        styler.setTruncated(storage, b, truncate)
+        styler.refreshTruncation(storage, selection: textView.selectedRange())
+        if truncate {
+            let sel = textView.selectedRange()
+            if NSIntersectionRange(sel, b.tail).length > 0 || NSLocationInRange(sel.location, b.tail) {
+                textView.setSelectedRange(NSRange(location: NSMaxRange(b.visibleLast.range), length: 0))
+            }
+        }
+        redisplayAfterFoldChange()
+        updateFooterHover()
+    }
+
+    func updateFooterHover() {
+        let want = hoverPoint.flatMap { truncationFooter(at: $0) }?.start
+        guard want != layout.hoveredFooter else { return }
+        layout.hoveredFooter = want
+        textView.needsDisplay = true
+    }
+
     // MARK: Clicks
 
     /// Character index of a click if it lands on a marker / disclosure control.
     func handleClick(at point: NSPoint) -> Bool {
         guard storage.length > 0, let container = textView.textContainer else { return false }
+        // Empty area below a note ending in a collapsed section: a visible line after it.
+        if isBelowFinalFold(point), textView.isEditable {
+            textView.window?.makeFirstResponder(textView)
+            if moveBelowFinalFold() { return true }
+        }
+        // "Show N more lines" / "Show less" footer of a long block.
+        if let b = truncationFooter(at: point) { toggleTruncation(b); return true }
         let origin = textView.textContainerOrigin
         let cp = NSPoint(x: point.x - origin.x, y: point.y - origin.y)
         let g = layout.glyphIndex(for: cp, in: container)
@@ -656,11 +803,9 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         let range = line.enclosingRange
         guard range.length > 0 else { return }
         let collapsed = storage.attribute(.jotCollapsed, at: range.location, effectiveRange: nil) != nil
-        storage.beginEditing()
-        if collapsed { storage.removeAttribute(.jotCollapsed, range: range) } else { storage.addAttribute(.jotCollapsed, value: true, range: range) }
-        storage.endEditing()
+        // Collapsing hides the children as they are now (structure); expanding shows the live fold.
+        if collapsed { styler.expand(storage, parent: line) } else { styler.collapse(storage, parent: line) }
         styler.style(storage, lineRange: line.range, selection: textView.selectedRange())
-        styler.refreshFolds(storage)
         // Keep the caret visible.
         let sel = textView.selectedRange()
         if let f = foldRange(containing: sel.location) {
@@ -668,6 +813,23 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         }
         notifyCollapsedIfChanged()
         redisplayAfterFoldChange()
+    }
+
+    /// The fold / truncated-tail run containing `location`, if any.
+    func hiddenRun(at location: Int) -> NSRange? {
+        guard location < storage.length else { return nil }
+        var r = NSRange()
+        let all = NSRange(location: 0, length: storage.length)
+        if storage.attribute(.jotFolded, at: location, longestEffectiveRange: &r, in: all) != nil { return r }
+        if storage.attribute(.jotTruncated, at: location, longestEffectiveRange: &r, in: all) != nil { return r }
+        return nil
+    }
+
+    func invalidateAllLayout() {
+        let all = NSRange(location: 0, length: storage.length)
+        layout.invalidateGlyphs(forCharacterRange: all, changeInLength: 0, actualCharacterRange: nil)
+        layout.invalidateLayout(forCharacterRange: all, actualCharacterRange: nil)
+        textView.needsDisplay = true
     }
 
     /// Line positions below a fold change move; refresh layout, selection highlight and drawing.
@@ -680,22 +842,18 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         textView.needsDisplay = true
     }
 
-    /// Expands everything that hides `range` (used when an edit would touch hidden text).
+    /// Expands everything that hides `range` (used when an edit would touch hidden text). Outer
+    /// items first; a nested collapsed item that still hides the range is expanded in turn.
     func unfold(intersecting range: NSRange) {
-        let ns = storage.string as NSString
         var changed = false
-        storage.beginEditing()
-        storage.enumerateAttribute(.jotCollapsed, in: NSRange(location: 0, length: storage.length)) { v, r, _ in
-            guard v != nil else { return }
-            let line = TextLines.lineRange(in: ns, at: r.location)
-            if let kids = MarkdownStyler.childrenRange(ns, parent: line), NSIntersectionRange(kids, range).length > 0 || (range.length == 0 && NSLocationInRange(range.location, kids)) {
-                storage.removeAttribute(.jotCollapsed, range: r); changed = true
+        for line in styler.collapsedLines(storage) {
+            guard let f = styler.liveFold(storage, parent: line) else { continue }
+            if NSIntersectionRange(f, range).length > 0 || (range.length == 0 && NSLocationInRange(range.location, f)) {
+                styler.expand(storage, parent: line); changed = true
             }
         }
-        storage.endEditing()
         if changed {
             styler.style(storage, lineRange: NSRange(location: 0, length: storage.length), selection: textView.selectedRange())
-            styler.refreshFolds(storage)
             notifyCollapsedIfChanged()
             redisplayAfterFoldChange()
         }
@@ -705,7 +863,9 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         guard storage.length > 0 else { return nil }
         for f in styler.foldedRuns(storage) {
             if loc >= f.location && loc < NSMaxRange(f) { return f }
-            if loc == NSMaxRange(f) && loc == storage.length { return f }
+            // The end of a fold reaching the end of the document without a final line break is
+            // still on the hidden last line; after a final line break it is the visible empty line.
+            if loc == NSMaxRange(f), loc == storage.length, (storage.string as NSString).character(at: loc - 1) != 0x0A { return f }
         }
         return nil
     }
@@ -717,6 +877,7 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         let ns = storage.string as NSString
         var lineIndex = 0
         var scanned = 0
+        let blocks = CodeBlocks.find(in: ns)
         storage.enumerateAttribute(.jotCollapsed, in: NSRange(location: 0, length: storage.length)) { v, r, _ in
             guard v != nil else { return }
             // Count lines up to r.location incrementally.
@@ -724,7 +885,7 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
             while i < r.location { if ns.character(at: i) == 0x0A { lineIndex += 1 }; i += 1 }
             scanned = r.location
             let line = TextLines.lineRange(in: ns, at: r.location)
-            if MarkdownStyler.childrenRange(ns, parent: line) != nil {
+            if MarkdownStyler.isCollapsible(ns, line: line, blocks: blocks) {
                 out.append(CollapsedLine(line: lineIndex, text: ns.substring(with: line.range)))
             }
         }
@@ -744,6 +905,7 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
 
     public func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions, range editedRange: NSRange, changeInLength delta: Int) {
         guard editedMask.contains(.editedCharacters) else { return }
+        stripInheritedFold(textStorage, editedRange)
         if let p = pendingEdited {
             // Shift the previous pending range and union.
             var prev = p
@@ -756,6 +918,21 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         }
     }
 
+    /// Inserted text never inherits `.jotFolded` (a plain-string replace takes the attributes of
+    /// the character before): text added after a hidden range stays visible. Kept only when it
+    /// lands strictly inside a hidden run, or is whole lines right before one — both only possible
+    /// for edits from the other editor, where the text is hidden here.
+    func stripInheritedFold(_ s: NSTextStorage, _ r: NSRange) {
+        guard r.length > 0, NSMaxRange(r) <= s.length else { return }
+        let ns = s.string as NSString
+        let wholeLines = (r.location == 0 || ns.character(at: r.location - 1) == 0x0A) && ns.character(at: NSMaxRange(r) - 1) == 0x0A
+        for key in [NSAttributedString.Key.jotFolded, .jotTruncated] {
+            let after = NSMaxRange(r) < s.length && s.attribute(key, at: NSMaxRange(r), effectiveRange: nil) != nil
+            let before = r.location > 0 && s.attribute(key, at: r.location - 1, effectiveRange: nil) != nil
+            if after && (before || wholeLines) { s.addAttribute(key, value: true, range: r) } else { s.removeAttribute(key, range: r) }
+        }
+    }
+
     // MARK: NSTextViewDelegate
 
     public func undoManager(for view: NSTextView) -> UndoManager? { undo }
@@ -764,6 +941,11 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         guard !isAutoFormatting else { return true }
         if handleSlashCommand(affectedCharRange, replacementString) { return false }
         // Never edit hidden (collapsed) text invisibly: expand and refuse this one edit.
+        // Exception: undo/redo of the line break added after a final fold (`moveBelowFinalFold`).
+        if isUndoingFinalBreak(affectedCharRange) { return true }
+        // Same for a truncated block's hidden tail: show the whole block and refuse this edit;
+        // an undo/redo landing there shows the block and goes ahead.
+        if expandTruncated(touching: affectedCharRange, caretAtEnd: false) { return undo.isUndoing || undo.isRedoing }
         for f in styler.foldedRuns(storage) where NSIntersectionRange(f, affectedCharRange).length > 0 {
             if !(affectedCharRange.location <= f.location && NSMaxRange(affectedCharRange) >= NSMaxRange(f)) {
                 unfold(intersecting: affectedCharRange)
@@ -771,6 +953,14 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
             }
         }
         return true
+    }
+
+    /// An undo/redo that removes only the last character of the document, a line break ending a
+    /// hidden range that reaches the end (the break `moveBelowFinalFold` added).
+    func isUndoingFinalBreak(_ r: NSRange) -> Bool {
+        guard undo.isUndoing || undo.isRedoing, r.length == 1, NSMaxRange(r) == storage.length,
+              (storage.string as NSString).character(at: r.location) == 0x0A, let f = finalFold() else { return false }
+        return f.length > 1 && NSLocationInRange(r.location, f)
     }
 
     public func textView(_ textView: NSTextView, shouldChangeTextInRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
@@ -845,6 +1035,11 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         // ±1 line: the previous line's foldability depends on this one; line 0 is the title.
         var start = min(p.location, ns.length)
         if start > 0 { start = TextLines.lineRange(in: ns, at: start - 1).range.location }
+        // Hidden text right before: TextKit 1 lays its null glyphs out with the visible line above
+        // it, so relayout from that line too (else an edit after a fold reuses stale fragments).
+        while start > 0, let run = hiddenRun(at: start - 1) {
+            start = TextLines.lineRange(in: ns, at: max(0, run.location - 1)).range.location
+        }
         var end = min(NSMaxRange(p), ns.length)
         let endLine = TextLines.lineRange(in: ns, at: end)
         end = NSMaxRange(endLine.enclosingRange)
@@ -856,15 +1051,22 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         styler.style(storage, lineRange: NSRange(location: start, length: end - start), selection: textView.selectedRange(), keepTokens: true)
         if end < ns.length { styler.refreshSyntax(storage, after: NSRange(location: start, length: end - start)) }
         styler.endPass()
-        styler.refreshFolds(storage)
+        let foldsChanged = styler.normalizeFolds(storage)
+        let truncChanged = styler.refreshTruncation(storage, selection: textView.selectedRange())
+        // A hidden range changed under an edit (e.g. a line break joined a final fold): TextKit 1
+        // attaches null glyphs to neighbouring fragments, so a local invalidation leaves stale
+        // fragments; relayout everything (rare: hidden ranges seldom change while typing).
+        if foldsChanged || truncChanged { invalidateAllLayout() }
         updateTypingAttributes()
     }
 
     public func textView(_ textView: NSTextView, willChangeSelectionFromCharacterRange old: NSRange, toCharacterRange new: NSRange) -> NSRange {
+        // A selection reaching into a truncated block's hidden lines shows the whole block first.
+        expandTruncated(touching: new, caretAtEnd: true)
         guard new.length == 0, let f = foldRange(containing: new.location) else { return new }
         // Skip over hidden lines in the direction of travel.
         let backward = new.location < old.location
-        if backward || NSMaxRange(f) >= storage.length { return NSRange(location: max(0, f.location - 1), length: 0) }
+        if backward || foldRange(containing: NSMaxRange(f)) != nil { return NSRange(location: max(0, f.location - 1), length: 0) }
         return NSRange(location: NSMaxRange(f), length: 0)
     }
 
@@ -901,6 +1103,11 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
     }
 
     func addControlCursorRects() {
+        let origin = textView.textContainerOrigin
+        for b in styler.longBlocks(storage) {
+            let line = styler.isTruncated(storage, b) ? b.visibleLast : b.last
+            textView.addCursorRect(layout.truncationFooterRect(forLineAt: line.range.location, origin: origin), cursor: .pointingHand)
+        }
         for key in layout.copyButtonBlocks where key < storage.length {
             if let t = copyTarget(at: key), t.range.location == key {
                 textView.addCursorRect(copyButtonRect(for: t), cursor: .pointingHand)

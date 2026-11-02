@@ -329,11 +329,19 @@ import Testing
 }
 
 @MainActor @Suite struct MarkerWidthTests {
+    @Test func checkboxMatchesTextSize() {
+        let f = NSFont.systemFont(ofSize: 16)
+        let r = JotLayoutManager.checkboxRect(markerRect: NSRect(x: 0, y: 0, width: 21, height: 20), font: f, baseline: 16)
+        #expect(r.height == (f.capHeight * 1.12).rounded())
+        #expect(r.height < f.pointSize)                       // smaller than the old ~1 em box
+        #expect(abs(r.midY - (16 - f.capHeight / 2)) <= 0.5)  // centered on the capitals
+    }
+
     @Test func bulletsAreTighterThanCheckboxes() {
         let (c, _) = makeEditor("T\n- bullet\n- [ ] task\n1. one")
         c.theme = EditorTheme(font: .systemFont(ofSize: 16))
         #expect(c.para(at: 2).headIndent == 16)    // 1.0 × font
-        #expect(c.para(at: 11).headIndent == 23)   // 1.45 × font, rounded
-        #expect(c.para(at: 22).headIndent >= 23)
+        #expect(c.para(at: 11).headIndent == 21)   // 1.3 × font, rounded (cap-height box)
+        #expect(c.para(at: 22).headIndent >= 23)   // numbers: 1.45 × font
     }
 }

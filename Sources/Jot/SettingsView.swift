@@ -70,6 +70,11 @@ private struct GeneralSettings: View {
                     Text("Line width")
                     Text("In the main window")
                 }
+                Picker("Tab size", selection: $settings.tabSize) {
+                    Text("2 spaces").tag(2)
+                    Text("4 spaces").tag(4)
+                }
+                .pickerStyle(.segmented)
                 FontPreview(model: model)
             }
             Section("Appearance") {

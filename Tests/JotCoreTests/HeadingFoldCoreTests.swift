@@ -11,9 +11,9 @@ import Testing
         return Collapse.headingChildren(ns, parent: line, blocks: CodeBlocks.find(in: ns)).map { ns.substring(with: $0) }
     }
 
-    @Test func nestedLevels() {
-        #expect(kids("# A") == "a1\n## B\nb1\n### C\nc1\n## D\n```\n# not a heading\n```\nd1\n")
-        #expect(kids("## B") == "b1\n### C\nc1\n")
+    @Test func flatSections() {
+        #expect(kids("# A") == "a1\n")                     // the H2 below stays its own section
+        #expect(kids("## B") == "b1\n")
         #expect(kids("### C") == "c1\n")
         #expect(kids("## D") == "```\n# not a heading\n```\nd1\n")   // code headings are no boundary
     }
@@ -23,8 +23,10 @@ import Testing
         #expect(Collapse.headingChildren(ns, parent: line, blocks: CodeBlocks.find(in: ns)).map { ns.substring(with: $0) } == "e1")
     }
     @Test func noChildren() {
-        let ns = "T\n## A\n## B\nx" as NSString
-        #expect(Collapse.headingChildren(ns, parent: TextLines.lineRange(in: ns, at: 2), blocks: []) == nil)
+        let ns = "T\n## A\n# B\nx" as NSString
+        #expect(Collapse.headingChildren(ns, parent: TextLines.lineRange(in: ns, at: 2), blocks: []) == nil)   // higher level follows
+        let lower = "T\n# A\n### B\nx" as NSString
+        #expect(Collapse.headingChildren(lower, parent: TextLines.lineRange(in: lower, at: 2), blocks: []) == nil) // lower level follows
         let last = "T\nx\n# End" as NSString
         #expect(Collapse.headingChildren(last, parent: TextLines.lineRange(in: last, at: 5), blocks: []) == nil)
         let title = "# Title\nbody" as NSString
@@ -32,11 +34,20 @@ import Testing
     }
     @Test func arrayVersionMatches() {
         let (_, lines) = MarkdownParser.parseDocument(doc as NSString)
-        #expect(Collapse.children(of: 1, in: lines) == 2..<12)
-        #expect(Collapse.children(of: 3, in: lines) == 4..<7)
+        #expect(Collapse.children(of: 1, in: lines) == 2..<3)
+        #expect(Collapse.children(of: 3, in: lines) == 4..<5)
         #expect(Collapse.children(of: 7, in: lines) == 8..<12)
+        #expect(Collapse.children(of: 12, in: lines) == 13..<14)
         #expect(Collapse.children(of: 0, in: lines) == nil)   // title
         #expect(Collapse.children(of: 9, in: lines) == nil)   // "# not a heading" in code
+    }
+    @Test func collapsible() {
+        let (_, lines) = MarkdownParser.parseDocument("# T\n## Empty\n## Full\nx\n- a\n- b\n  - c" as NSString)
+        #expect(!Collapse.isCollapsible(0, in: lines))   // title
+        #expect(Collapse.isCollapsible(1, in: lines))    // empty section still collapsible
+        #expect(Collapse.isCollapsible(2, in: lines))
+        #expect(!Collapse.isCollapsible(4, in: lines))   // list item without children
+        #expect(Collapse.isCollapsible(5, in: lines))
     }
     @Test func resolvesPersistedHeading() {
         let ns = doc as NSString
@@ -44,5 +55,12 @@ import Testing
         let texts = infos.map { ns.substring(with: $0.range) }
         let (_, parsed) = MarkdownParser.parseDocument(ns)
         #expect(Collapse.resolve([CollapsedLine(line: 3, text: "## B"), CollapsedLine(line: 99, text: "# E")], lineTexts: texts, parsed: parsed) == [3, 12])
+    }
+    @Test func resolveKeepsEmptyHeading() {
+        let ns = "T\n## Empty\n## Next\nx\n# Last" as NSString
+        let texts = TextLines.lines(in: ns).map { ns.substring(with: $0.range) }
+        let (_, parsed) = MarkdownParser.parseDocument(ns)
+        let entries = [CollapsedLine(line: 1, text: "## Empty"), CollapsedLine(line: 4, text: "# Last"), CollapsedLine(line: 3, text: "x")]
+        #expect(Collapse.resolve(entries, lineTexts: texts, parsed: parsed) == [1, 4])   // plain line dropped
     }
 }

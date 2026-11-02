@@ -12,6 +12,13 @@ extension NSAttributedString.Key {
     static let jotMarker = NSAttributedString.Key("jotMarker")
     /// On the first character of a line that has children: NSNumber(bool: collapsed).
     static let jotFoldable = NSAttributedString.Key("jotFoldable")
+    /// On a heading's chevron character when its section is empty (chevron drawn dimmed).
+    static let jotFoldEmpty = NSAttributedString.Key("jotFoldEmpty")
+    /// Hidden tail of a long code block / quote that opens truncated (view state, never persisted,
+    /// independent of folds). Hidden like `.jotFolded`.
+    static let jotTruncated = NSAttributedString.Key("jotTruncated")
+    /// Whole last visible line of a long block: NSNumber(hidden line count), 0 = expanded ("Show less").
+    static let jotTruncFooter = NSAttributedString.Key("jotTruncFooter")
     /// On every line of a fenced code block (fences included): NSNumber(block start offset), so
     /// adjacent blocks stay separate runs. The layout manager draws the panel behind the run.
     static let jotCode = NSAttributedString.Key("jotCode")
@@ -52,6 +59,8 @@ public struct EditorColors: Equatable {
 
     /// Fold chevrons: a quieter secondary ink.
     var tertiaryInk: NSColor { Self.alpha(secondaryInk, 0.55) }
+    /// Chevron of a heading with an empty section: quieter than `tertiaryInk`, still visible.
+    var emptyChevronInk: NSColor { Self.alpha(secondaryInk, 0.3) }
     /// Bullet dots: ink, softened.
     var bulletInk: NSColor { Self.alpha(ink, 0.5) }
     /// Code block panel: a faint wash of ink (a touch stronger in dark, where light-on-dark washes read weaker).
@@ -130,11 +139,17 @@ public struct EditorTheme: Equatable {
     public var maxTextWidth: CGFloat
     /// Title (line 0) size as a multiple of the body size.
     public var titleScale: CGFloat
+    /// Spaces per Tab / Shift-Tab level (2 or 4).
+    public var indentSpaces: Int
 
     public init(font: NSFont, colors: EditorColors = .system, maxTextWidth: CGFloat = 0,
-                titleScale: CGFloat = EditorTheme.defaultTitleScale) {
+                titleScale: CGFloat = EditorTheme.defaultTitleScale, indentSpaces: Int = 2) {
         self.font = font; self.colors = colors; self.maxTextWidth = maxTextWidth; self.titleScale = titleScale
+        self.indentSpaces = indentSpaces
     }
+
+    /// The indent string Tab inserts and paste converts tabs to.
+    public var indentUnit: String { String(repeating: " ", count: max(indentSpaces, 1)) }
 
     public static var `default`: EditorTheme { EditorTheme(font: .systemFont(ofSize: 14)) }
 
@@ -225,7 +240,8 @@ public struct EditorTheme: Equatable {
         let scale: CGFloat
         switch kind {
         case .bullet: scale = 1.0
-        case .checkbox, .numbered: scale = 1.45
+        case .checkbox: scale = 1.3   // the box is cap-height sized; keeps the gap to the text
+        case .numbered: scale = 1.45
         }
         return (lineFont.pointSize * scale).rounded()
     }
@@ -243,6 +259,8 @@ public struct EditorTheme: Equatable {
     var quoteIndent: CGFloat { (font.pointSize * 1.1).rounded() }
     /// Panel padding: how far the code panel reaches into the gutter / past the column on each side.
     static let codePanelOutset: CGFloat = 10
+    /// Extra spacing below a long block's last visible line, where its "Show more / less" footer draws.
+    static let truncFooterHeight: CGFloat = 26
     static let codeSpacingAround: CGFloat = 6
     static let codePanelBottomPadding: CGFloat = 5
 }

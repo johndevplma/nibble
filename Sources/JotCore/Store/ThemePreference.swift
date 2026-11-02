@@ -51,3 +51,14 @@ public enum EditorWidth {
         return v == 0 ? standard : min(max(v, range.lowerBound), range.upperBound)
     }
 }
+
+/// Tab / Shift-Tab indent width in spaces: 2 (default) or 4.
+public enum TabSize {
+    public static let defaultsKey = "tabSize"
+    public static let standard = 2
+    public static let allowed = [2, 4]
+    public static func load(from d: UserDefaults) -> Int {
+        let v = d.integer(forKey: defaultsKey)
+        return allowed.contains(v) ? v : standard
+    }
+}

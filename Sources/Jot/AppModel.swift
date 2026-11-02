@@ -40,7 +40,8 @@ final class AppModel {
     func editorTheme(compact: Bool) -> EditorTheme {
         EditorTheme(font: settings.font, colors: Brand.editorColors(accent: accent),
                     maxTextWidth: compact ? 0 : CGFloat(settings.editorWidth),
-                    titleScale: CGFloat(settings.titleSize.scale))
+                    titleScale: CGFloat(settings.titleSize.scale),
+                    indentSpaces: settings.tabSize)
     }
 
     /// Opens a note in the main window editor.
@@ -71,6 +72,7 @@ final class AppSettings {
     var editorWidth: Double { didSet { defaults.set(editorWidth, forKey: EditorWidth.defaultsKey) } }
     var theme: ThemePreference { didSet { theme.save(to: defaults); applyTheme() } }
     var titleSize: TitleSize { didSet { titleSize.save(to: defaults) } }
+    var tabSize: Int { didSet { defaults.set(tabSize, forKey: TabSize.defaultsKey) } }
 
     static let systemFamily = "System"
     /// Apple's system serif (New York) and monospace (SF Mono). System fonts aren't listed among
@@ -87,6 +89,7 @@ final class AppSettings {
         editorWidth = EditorWidth.load(from: defaults)
         theme = ThemePreference.load(from: defaults)
         titleSize = TitleSize.load(from: defaults)
+        tabSize = TabSize.load(from: defaults)
     }
 
     /// App-wide: the main window, popover and Settings all inherit NSApp.appearance.
