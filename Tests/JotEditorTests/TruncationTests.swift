@@ -5,6 +5,9 @@ import Testing
 
 @MainActor private extension NoteEditorController {
     func off(_ s: String) -> Int { (string as NSString).range(of: s).location }
+    func off(_ s: String, after loc: Int) -> Int {
+        (string as NSString).range(of: s, range: NSRange(location: loc, length: string.utf16.count - loc)).location
+    }
     func truncated() -> [String] { styler.runs(of: .jotTruncated, storage).map { (string as NSString).substring(with: $0) } }
     func footers() -> [String: Int] {
         var out: [String: Int] = [:]
@@ -318,6 +321,21 @@ private func quote(_ n: Int) -> String { "T\n" + (1...n).map { "> q\($0)" }.join
         #expect(layoutIsFresh(c, after: "## N"))
         c.toggleCollapse(lineAt: TextLines.lineRange(in: c.string as NSString, at: c.off("## S")))
         #expect(layoutIsFresh(c, after: "## N"))
+    }
+
+    @Test func returnAtEndOfFenceKeepsShowLessOnTheFence() {
+        for tail in ["", "\ntext"] {
+            let text = "T\n```\n" + (1...9).map { "line\($0)" }.joined(separator: "\n") + "\n```" + tail
+            let (c, _) = makeEditor(text)
+            c.toggleTruncation(c.styler.longBlocks(c.storage)[0])      // expand → "Show less"
+            c.caret(c.off("```", after: c.off("line9")) + 3)            // end of the closing fence
+            c.textView.insertNewline(nil)
+            var runs: [String] = []
+            c.storage.enumerateAttribute(.jotTruncFooter, in: NSRange(location: 0, length: c.storage.length)) { v, r, _ in
+                if v != nil { runs.append((c.string as NSString).substring(with: r)) }
+            }
+            #expect(runs == ["```\n"], "\(tail.debugDescription)")
+        }
     }
 
     @Test func textTypedAfterFinalBlockSurvivesShowLess() {
