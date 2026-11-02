@@ -280,4 +280,86 @@ private func quote(_ n: Int) -> String { "T\n" + (1...n).map { "> q\($0)" }.join
             #expect((panel.maxY > empty.midY) == covers, "\(text.debugDescription): panel \(panel) empty line \(empty)")
         }
     }
+
+    /// Glyph rects of `text`'s characters now vs after a full relayout: equal = no stale fragments.
+    func layoutIsFresh(_ c: NoteEditorController, after text: String) -> Bool {
+        let tc = c.textView.textContainer!
+        func rects() -> [NSRect] {
+            c.layout.ensureLayout(for: tc)
+            let start = c.off(text)
+            return (start..<start + text.utf16.count).map { c.layout.boundingRect(forGlyphRange: c.layout.glyphRange(forCharacterRange: NSRange(location: $0, length: 1), actualCharacterRange: nil), in: tc) }
+        }
+        let now = rects()
+        let all = NSRange(location: 0, length: c.storage.length)
+        c.layout.invalidateGlyphs(forCharacterRange: all, changeInLength: 0, actualCharacterRange: nil)
+        c.layout.invalidateLayout(forCharacterRange: all, actualCharacterRange: nil)
+        return now == rects()
+    }
+
+    @Test func textAfterBlockSurvivesShowLessAndShowMore() {
+        let (c, _) = makeEditor(code(9))
+        c.toggleTruncation(c.styler.longBlocks(c.storage)[0])      // expand
+        c.caret(c.string.utf16.count)
+        c.type(" text")
+        #expect(c.layout.ensureLayout(for: c.textView.textContainer!) == ())
+        c.toggleTruncation(c.styler.longBlocks(c.storage)[0])      // Show less
+        #expect(!c.truncated().isEmpty)
+        #expect(layoutIsFresh(c, after: "after text"))              // first char after the block not lost
+        c.toggleTruncation(c.styler.longBlocks(c.storage)[0])      // Show more
+        #expect(layoutIsFresh(c, after: "after text"))
+    }
+
+    @Test func textAfterSectionSurvivesFoldToggles() {
+        let (c, _) = makeEditor("T\n## S\ns1\ns2\n## N\nn1")
+        c.caret(c.string.utf16.count)
+        c.type("x")
+        let line = TextLines.lineRange(in: c.string as NSString, at: c.off("## S"))
+        c.toggleCollapse(lineAt: line)
+        #expect(layoutIsFresh(c, after: "## N"))
+        c.toggleCollapse(lineAt: TextLines.lineRange(in: c.string as NSString, at: c.off("## S")))
+        #expect(layoutIsFresh(c, after: "## N"))
+    }
+
+    @Test func textTypedAfterFinalBlockSurvivesShowLess() {
+        let text = "T\n```\n" + (1...9).map { "line\($0)" }.joined(separator: "\n") + "\n```"
+        let (c, _) = makeEditor(text)
+        c.toggleTruncation(c.styler.longBlocks(c.storage)[0])      // expand
+        c.caret(c.string.utf16.count)                              // end of the closing fence
+        c.textView.insertNewline(nil)
+        c.type("text")
+        #expect(c.string == text + "\ntext")
+        c.toggleTruncation(c.styler.longBlocks(c.storage)[0])      // Show less
+        #expect(c.truncated() == ["line7\nline8\nline9\n```\n"])
+        #expect(layoutIsFresh(c, after: "text"))
+        c.caret(c.off("text") + 1)
+        c.type("some")
+        #expect(c.string.hasSuffix("\ntsomeext"))
+        #expect(layoutIsFresh(c, after: "tsomeext"))
+    }
+
+    /// Line fragment of each character of `word` as drawing would ask for it (lazy layout, no
+    /// ensureLayout): all the same = the word sits on one visible line.
+    func fragments(_ c: NoteEditorController, _ word: String) -> Set<CGFloat> {
+        let start = c.off(word)
+        return Set((start..<start + word.utf16.count).map { c.layout.lineFragmentRect(forGlyphAt: c.layout.glyphIndexForCharacter(at: $0), effectiveRange: nil).minY })
+    }
+
+    @Test func firstCharacterAfterHiddenTextStaysOnItsLine() {
+        // Truncated block ending the note, then Return + text after it, then Show less.
+        let text = "T\n```\n" + (1...9).map { "line\($0)" }.joined(separator: "\n") + "\n```"
+        let (c, _) = makeEditor(text)
+        c.toggleTruncation(c.styler.longBlocks(c.storage)[0])
+        c.textView.display()
+        c.caret(c.string.utf16.count)
+        c.textView.insertNewline(nil)
+        c.type("text")
+        c.textView.display()
+        c.toggleTruncation(c.styler.longBlocks(c.storage)[0])
+        #expect(fragments(c, "text").count == 1)          // the "t" was laid out with the hidden fence
+        // Same for a fold.
+        let (f, _) = makeEditor("T\n## S\ns1\ns2\n## N")
+        f.textView.display()
+        f.toggleCollapse(lineAt: TextLines.lineRange(in: f.string as NSString, at: f.off("## S")))
+        #expect(fragments(f, "## N").count == 1)
+    }
 }

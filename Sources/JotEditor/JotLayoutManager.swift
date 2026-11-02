@@ -47,7 +47,10 @@ final class JotLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     /// paragraph start out of the heading's fragment and its paragraphSpacingBefore was dropped
     /// (the gap then changed when the marker was revealed and laid out again). Control glyphs are
     /// typeset as real glyphs (correct line breaks and paragraph spacing) but neither drawn nor
-    /// advanced. Folded text (`.jotFolded`) stays null glyphs + zero-height fragments.
+    /// advanced. Collapsed text (`.jotFolded`, `.jotTruncated`) is hidden the same way, plus
+    /// zero-height fragments: as null glyphs its line breaks stopped ending lines when TextKit laid
+    /// out lazily from inside it (non-contiguous layout), so the first visible character after a
+    /// hidden range joined the hidden line's fragment and vanished.
     func layoutManager(_ layoutManager: NSLayoutManager, shouldGenerateGlyphs glyphs: UnsafePointer<CGGlyph>,
                        properties props: UnsafePointer<NSLayoutManager.GlyphProperty>, characterIndexes charIndexes: UnsafePointer<Int>,
                        font aFont: NSFont, forGlyphRange glyphRange: NSRange) -> Int {
@@ -67,7 +70,7 @@ final class JotLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
             }
             if runFolded || runHidden {
                 if newProps == nil { newProps = Array(UnsafeBufferPointer(start: props, count: glyphRange.length)) }
-                newProps![i] = runFolded ? .null : .controlCharacter
+                newProps![i] = .controlCharacter
             }
         }
         guard let p = newProps else { return 0 }
@@ -77,10 +80,12 @@ final class JotLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
 
     func layoutManager(_ layoutManager: NSLayoutManager, shouldUse action: NSLayoutManager.ControlCharacterAction,
                        forControlCharacterAt charIndex: Int) -> NSLayoutManager.ControlCharacterAction {
-        guard let s = textStorage, charIndex < s.length, s.attribute(.jotHidden, at: charIndex, effectiveRange: nil) != nil,
-              !isCollapsedText(at: charIndex) else { return action }
+        guard let s = textStorage, charIndex < s.length else { return action }
+        let collapsed = isCollapsedText(at: charIndex)
+        guard collapsed || s.attribute(.jotHidden, at: charIndex, effectiveRange: nil) != nil else { return action }
         let c = (s.string as NSString).character(at: charIndex)
-        guard c != 0x0A, c != 0x0D, c != 0x09 else { return action }  // real control characters keep their action
+        guard c != 0x0A, c != 0x0D else { return action }        // line breaks keep breaking lines
+        if c == 0x09, !collapsed { return action }                // a hidden marker's tab keeps its advance
         return .zeroAdvancement
     }
 
