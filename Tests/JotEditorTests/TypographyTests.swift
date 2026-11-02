@@ -27,7 +27,7 @@ import Testing
         let h3 = c.font(at: 21).pointSize, b = c.font(at: 31).pointSize
         #expect(b == body); #expect(h3 == body)
         #expect(title > h1); #expect(h1 > h2); #expect(h2 > b)
-        #expect(title == (body * EditorTheme.titleScale).rounded())
+        #expect(title == (body * EditorTheme.defaultTitleScale).rounded())
         #expect(h1 == (body * EditorTheme.heading1Scale).rounded())
         #expect(h2 == (body * EditorTheme.heading2Scale).rounded())
         #expect(EditorTheme.weight(of: c.font(at: 8)) > EditorTheme.weight(of: c.font(at: 31)))
@@ -38,7 +38,7 @@ import Testing
     @Test func headingOnLineZeroIsStyledOnceAsTitle() {
         let (c, _) = editor("# Title\nx")
         c.caret(9)
-        let title = (body * EditorTheme.titleScale).rounded()
+        let title = (body * EditorTheme.defaultTitleScale).rounded()
         #expect(c.font(at: 3).pointSize == title)
         #expect(c.font(at: 0).pointSize == title)    // the marker too, so reveal doesn't jump sizes
         #expect(c.para(at: 3).paragraphSpacingBefore == 0)
@@ -48,7 +48,7 @@ import Testing
 
     @Test func listItemOnLineZeroIsTitleSizedButStillAMarker() {
         let (c, _) = editor("- [ ] milk\nx")
-        #expect(c.font(at: 7).pointSize == (body * EditorTheme.titleScale).rounded())
+        #expect(c.font(at: 7).pointSize == (body * EditorTheme.defaultTitleScale).rounded())
         #expect(c.storage.attribute(.jotMarker, at: 0, effectiveRange: nil) as? Int == MarkerDecoration.unchecked.rawValue)
         c.caret(10)
         c.textView.insertNewline(nil)
@@ -165,7 +165,7 @@ import Testing
         c.theme = EditorTheme(font: .systemFont(ofSize: 20))
         #expect(c.font(at: 8).pointSize == 20)
         #expect(c.font(at: 5).pointSize == 24)
-        #expect(c.font(at: 0).pointSize == 34)
+        #expect(c.font(at: 0).pointSize == (20 * EditorTheme.defaultTitleScale).rounded())
     }
 
     @Test func appearanceChangeRedrawsPaper() {
@@ -264,5 +264,17 @@ import Testing
         #expect(c.hiddenRanges() == [NSRange(location: 0, length: 2)])
         let (p, _) = makeEditor("Plain\nbody")
         #expect(p.textView.selectedRange().location == 0)
+    }
+}
+
+
+@MainActor @Suite struct TitleScaleTests {
+    @Test func titleSizeFollowsThemeLive() {
+        let (c, _) = makeEditor("Title\nbody")
+        let body = c.font(at: 7).pointSize
+        #expect(c.font(at: 0).pointSize == (body * EditorTheme.defaultTitleScale).rounded())
+        var t = c.theme; t.titleScale = 1.3; c.theme = t
+        #expect(c.font(at: 0).pointSize == (body * 1.3).rounded())
+        #expect(c.font(at: 7).pointSize == body)
     }
 }

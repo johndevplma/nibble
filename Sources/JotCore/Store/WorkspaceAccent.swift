@@ -3,7 +3,7 @@ import Foundation
 /// The curated per-workspace accent palette. Raw values are persisted in UserDefaults
 /// (with the workspace list) and name the asset-catalog colors (`Accent<Name>`).
 public enum WorkspaceAccent: String, Codable, CaseIterable, Sendable {
-    case ember, blue, forest, plum, graphite, rose, teal, ochre
+    case ember, blue, forest, plum, graphite, rose, teal, ochre, midnight
 
     public var displayName: String {
         switch self {
@@ -15,6 +15,7 @@ public enum WorkspaceAccent: String, Codable, CaseIterable, Sendable {
         case .rose: "Rose"
         case .teal: "Teal"
         case .ochre: "Ochre"
+        case .midnight: "Midnight"
         }
     }
 

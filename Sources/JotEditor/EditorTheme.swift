@@ -81,16 +81,19 @@ public struct EditorTheme: Equatable {
     public var colors: EditorColors
     /// Readable measure in points: the text column is centered and never wider than this. 0 = unlimited.
     public var maxTextWidth: CGFloat
+    /// Title (line 0) size as a multiple of the body size.
+    public var titleScale: CGFloat
 
-    public init(font: NSFont, colors: EditorColors = .system, maxTextWidth: CGFloat = 0) {
-        self.font = font; self.colors = colors; self.maxTextWidth = maxTextWidth
+    public init(font: NSFont, colors: EditorColors = .system, maxTextWidth: CGFloat = 0,
+                titleScale: CGFloat = EditorTheme.defaultTitleScale) {
+        self.font = font; self.colors = colors; self.maxTextWidth = maxTextWidth; self.titleScale = titleScale
     }
 
     public static var `default`: EditorTheme { EditorTheme(font: .systemFont(ofSize: 14)) }
 
     // MARK: Type scale
 
-    static let titleScale: CGFloat = 1.7
+    public static let defaultTitleScale: CGFloat = 1.5
     static let heading1Scale: CGFloat = 1.45
     static let heading2Scale: CGFloat = 1.2
 
@@ -98,7 +101,7 @@ public struct EditorTheme: Equatable {
     func font(for role: LineRole) -> NSFont {
         switch role {
         case .body: font
-        case .title: Self.weighted(font, size: (font.pointSize * Self.titleScale).rounded(), weight: .bold)
+        case .title: Self.weighted(font, size: (font.pointSize * titleScale).rounded(), weight: .bold)
         case .heading1: Self.weighted(font, size: (font.pointSize * Self.heading1Scale).rounded(), weight: .semibold)
         case .heading2: Self.weighted(font, size: (font.pointSize * Self.heading2Scale).rounded(), weight: .semibold)
         }

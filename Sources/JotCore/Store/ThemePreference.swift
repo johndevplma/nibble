@@ -18,6 +18,28 @@ public enum ThemePreference: String, CaseIterable, Sendable {
     public func save(to defaults: UserDefaults) { defaults.set(rawValue, forKey: Self.defaultsKey) }
 }
 
+/// Note title size (Settings → Title size): the first line's size relative to body text.
+public enum TitleSize: String, CaseIterable, Sendable {
+    case small, medium, large
+
+    public static let defaultsKey = "jot.titleSize"
+
+    public var displayName: String {
+        switch self { case .small: "Small"; case .medium: "Medium"; case .large: "Large" }
+    }
+
+    public var scale: Double {
+        switch self { case .small: 1.3; case .medium: 1.5; case .large: 1.7 }
+    }
+
+    /// Unknown or missing values read as `.medium`.
+    public static func load(from defaults: UserDefaults) -> TitleSize {
+        defaults.string(forKey: defaultsKey).flatMap(TitleSize.init(rawValue:)) ?? .medium
+    }
+
+    public func save(to defaults: UserDefaults) { defaults.set(rawValue, forKey: Self.defaultsKey) }
+}
+
 /// Readable text width (Settings → Editor width), in points.
 public enum EditorWidth {
     public static let defaultsKey = "jot.editorWidth"
