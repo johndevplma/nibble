@@ -1,0 +1,6 @@
+.build/
+build/
+progress/
+*.xcodeproj/
+.DS_Store
+.swiftpm/
