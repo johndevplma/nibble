@@ -25,12 +25,13 @@ public enum NoteScope: Hashable, Sendable {
 }
 
 public enum NoteListing {
-    /// Plain-text preview line: skips the title line and blank lines; strips list, checkbox,
-    /// heading and inline markers.
+    /// Plain-text preview line: skips the title line, blank lines and code fence lines (```` ``` ````);
+    /// strips list, checkbox, heading, quote and inline markers.
     public static func snippet(of text: String, maxLength: Int = 140) -> String {
         var first = true
         for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
             if first { first = false; continue }
+            if raw.hasPrefix("```") { continue }
             let s = plain(String(raw))
             if !s.isEmpty { return String(s.prefix(maxLength)) }
         }

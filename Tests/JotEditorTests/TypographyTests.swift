@@ -25,8 +25,8 @@ import Testing
         let (c, _) = editor("Title\n# One\n## Two\n### three\nbody")
         let title = c.font(at: 0).pointSize, h1 = c.font(at: 8).pointSize, h2 = c.font(at: 15).pointSize
         let h3 = c.font(at: 21).pointSize, b = c.font(at: 31).pointSize
-        #expect(b == body); #expect(h3 == body)
-        #expect(title > h1); #expect(h1 > h2); #expect(h2 > b)
+        #expect(b == body); #expect(h3 == (body * EditorTheme.heading3Scale).rounded())
+        #expect(title > h1); #expect(h1 > h2); #expect(h2 > h3); #expect(h3 > b)
         #expect(title == (body * EditorTheme.defaultTitleScale).rounded())
         #expect(h1 == (body * EditorTheme.heading1Scale).rounded())
         #expect(h2 == (body * EditorTheme.heading2Scale).rounded())

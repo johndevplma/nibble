@@ -19,11 +19,12 @@ public final class MarkdownStyler {
     public func style(_ storage: NSTextStorage, lineRange range: NSRange, selection: NSRange?) {
         let ns = storage.string as NSString
         let full = ns.lineRange(for: NSRange(location: min(range.location, ns.length), length: min(range.length, ns.length - min(range.location, ns.length))))
+        let blocks = CodeBlocks.find(in: ns)
         storage.beginEditing()
         var loc = full.location
         repeat {
             let info = TextLines.lineRange(in: ns, at: loc)
-            styleLine(storage, ns: ns, info: info, selection: selection)
+            styleLine(storage, ns: ns, info: info, selection: selection, blocks: blocks)
             let next = NSMaxRange(info.enclosingRange)
             if next == loc || next >= NSMaxRange(full) { break }
             loc = next
@@ -58,18 +59,49 @@ public final class MarkdownStyler {
     /// - A list item on line 0 (`- [ ] milk`): the text gets title styling and the marker keeps
     ///   behaving as a marker (drawn at the title size, clickable, Return continues the list).
     ///   The first line is the note's name on disk either way, so it always reads as the title.
-    /// Other lines: `# ` → heading 1, `## ` → heading 2, everything else body.
+    /// Other lines: `#`…`######` + space → heading 1…6, everything else body.
     static func role(_ parsed: ParsedLine, lineStart: Int) -> LineRole {
         if lineStart == 0 { return .title }
-        switch parsed.heading?.level {
-        case 1: return .heading1
-        case 2: return .heading2
-        default: return .body
-        }
+        if let l = parsed.heading?.level { return .heading(l) }
+        return .body
     }
 
-    func styleLine(_ storage: NSTextStorage, ns: NSString, info: LineInfo, selection: NSRange?) {
+    /// Paragraph style of a code line: tight lines, spacing only around the block (outside the
+    /// panel, which the layout manager insets by these spacings).
+    func codeParagraphStyle(_ role: CodeLineRole, lastLine: Bool) -> NSParagraphStyle {
+        let p = NSMutableParagraphStyle()
+        // The opening fence's extra line height is the panel's top padding; the panel reaches
+        // `codePanelBottomPadding` into the closing fence's spacing for the bottom padding.
+        p.lineHeightMultiple = role == .content ? 1.22 : role == .openingFence ? 1.45 : 1.1
+        p.paragraphSpacingBefore = role == .openingFence ? EditorTheme.codeSpacingAround : 0
+        p.paragraphSpacing = (role == .closingFence || lastLine) ? EditorTheme.codeSpacingAround + EditorTheme.codePanelBottomPadding : 0
+        return p
+    }
+
+    /// Code lines: mono, literal (no list / heading / inline / checkbox styling, nothing hidden,
+    /// never foldable or collapsed). Fences small and dim, kept visible.
+    func styleCodeLine(_ storage: NSTextStorage, ns: NSString, info: LineInfo, role: CodeLineRole, blocks: [CodeBlock]) {
+        let colors = theme.colors
+        let fence = role != .content
+        let blockStart = blocks.last(where: { $0.open.location <= info.range.location })?.open.location ?? info.range.location
+        let lastLine = NSMaxRange(info.enclosingRange) >= ns.length
+        storage.setAttributes([.font: fence ? theme.codeFenceFont : theme.codeFont,
+                               .foregroundColor: fence ? colors.secondaryInk : colors.ink,
+                               .paragraphStyle: codeParagraphStyle(role, lastLine: lastLine),
+                               .jotCode: NSNumber(value: blockStart)], range: info.enclosingRange)
+    }
+
+    /// Typing attributes for a caret on a code line (so an empty code line has the code line height).
+    func codeTypingAttributes() -> [NSAttributedString.Key: Any] {
+        [.font: theme.codeFont, .foregroundColor: theme.colors.ink, .paragraphStyle: codeParagraphStyle(.content, lastLine: false)]
+    }
+
+    func styleLine(_ storage: NSTextStorage, ns: NSString, info: LineInfo, selection: NSRange?, blocks: [CodeBlock]) {
         let lineStart = info.range.location
+        if let codeRole = CodeBlocks.role(ofLineAt: lineStart, in: blocks) {
+            styleCodeLine(storage, ns: ns, info: info, role: codeRole, blocks: blocks)
+            return
+        }
         let lineNS = ns.substring(with: info.range) as NSString
         let parsed = MarkdownParser.parse(lineNS)
         let role = Self.role(parsed, lineStart: lineStart)
@@ -79,7 +111,8 @@ public final class MarkdownStyler {
         let baseFont = theme.font(for: role)
         var checked = false
         if let m = parsed.marker, case .checkbox(let c) = m.kind { checked = c }
-        let textColor: NSColor = checked ? colors.secondaryInk : colors.ink
+        // Checked items and h6 read quieter.
+        let textColor: NSColor = (checked || role == .heading(6)) ? colors.secondaryInk : colors.ink
         let markerWidth = parsed.marker.map { theme.markerWidth(for: $0.kind, lineFont: baseFont) } ?? 0
 
         // Indent width: an indent level (2 spaces) is drawn at the natural width of those two
@@ -89,10 +122,21 @@ public final class MarkdownStyler {
         let spaceKern = indentStep / 2 - spaceW
         var headIndent = CGFloat(parsed.indentLength) * indentStep / 2
         if parsed.marker != nil { headIndent += markerVisualWidth(parsed, lineNS: lineNS, font: baseFont, markerWidth: markerWidth) }
+        // Quotes (not the title: a `> ` title just hides its marker like `# `): text indented past the bar.
+        let quoteBody = parsed.isQuote && lineStart > 0
+        if quoteBody { headIndent = theme.quoteIndent }
 
         let para = paragraphStyle(headIndent: headIndent, role: role)
-        storage.setAttributes([.font: baseFont, .foregroundColor: textColor, .paragraphStyle: para], range: info.enclosingRange)
+        if quoteBody, let m = para.mutableCopy() as? NSMutableParagraphStyle {
+            m.firstLineHeadIndent = headIndent
+            storage.setAttributes([.font: baseFont, .foregroundColor: textColor, .paragraphStyle: m, .jotQuote: true], range: info.enclosingRange)
+        } else {
+            storage.setAttributes([.font: baseFont, .foregroundColor: textColor, .paragraphStyle: para], range: info.enclosingRange)
+        }
         if wasCollapsed { storage.addAttribute(.jotCollapsed, value: true, range: info.enclosingRange) }
+        if let q = parsed.quote {
+            storage.addAttribute(.foregroundColor, value: colors.secondaryInk, range: NSRange(location: lineStart + q.location, length: q.length))
+        }
 
         if parsed.indentLength > 0 {
             storage.addAttribute(.kern, value: spaceKern, range: NSRange(location: lineStart, length: parsed.indentLength))
@@ -150,6 +194,9 @@ public final class MarkdownStyler {
                 }
             case .strikethrough:
                 storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: content)
+            case .code:
+                storage.addAttribute(.font, value: theme.inlineCodeFont(for: baseFont), range: content)
+                storage.removeAttribute(.obliqueness, range: content)
             }
             for d in [s.openRange, s.closeRange] {
                 storage.addAttribute(.foregroundColor, value: colors.secondaryInk, range: NSRange(location: lineStart + d.location, length: d.length))
@@ -181,10 +228,11 @@ public final class MarkdownStyler {
         let full = ns.lineRange(for: NSRange(location: range.location, length: min(range.length, ns.length - range.location)))
         var loc = full.location
         var began = false
+        let blocks = CodeBlocks.find(in: ns)
         repeat {
             let info = TextLines.lineRange(in: ns, at: loc)
-            let parsed = MarkdownParser.parse(ns.substring(with: info.range) as NSString)
-            if !parsed.spans.isEmpty || parsed.heading != nil {
+            let parsed = MarkdownParser.parse(ns, line: info, blocks: blocks)
+            if !parsed.spans.isEmpty || parsed.heading != nil || parsed.quote != nil {
                 let want = InlineReveal.hiddenMarkerRanges(parsed, lineStart: info.range.location, selection: selection)
                 var have: [NSRange] = []
                 storage.enumerateAttribute(.jotHidden, in: info.range) { v, r, _ in if v != nil { have.append(r) } }
@@ -239,6 +287,8 @@ public final class MarkdownStyler {
     }
 
     /// Range of the children lines of `parent` (from first child start to the start of the next sibling).
+    /// Code lines never get `.jotCollapsed` (styleCodeLine drops it), so a parent here is never a
+    /// code line; and a fence sits at column 0, so the scan stops before any code block.
     static func childrenRange(_ ns: NSString, parent: LineInfo) -> NSRange? {
         let p = MarkdownParser.parse(ns.substring(with: parent.range) as NSString)
         guard p.isListItem else { return nil }

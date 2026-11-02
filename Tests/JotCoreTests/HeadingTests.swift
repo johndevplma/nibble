@@ -13,7 +13,22 @@ import Testing
         #expect(p.heading == HeadingMarker(level: 2, range: NSRange(location: 0, length: 3)))
         #expect(p.contentStart == 3)
     }
-    @Test func h3IsPlain() { let p = MarkdownParser.parse("### Deep"); #expect(p.heading == nil); #expect(p.marker == nil) }
+    @Test(arguments: 1...6) func levelsOneToSix(_ n: Int) {
+        let p = MarkdownParser.parse(String(repeating: "#", count: n) + " Deep")
+        #expect(p.heading == HeadingMarker(level: n, range: NSRange(location: 0, length: n + 1)))
+        #expect(p.marker == nil); #expect(p.contentStart == n + 1)
+    }
+    @Test func sevenHashesArePlain() { let p = MarkdownParser.parse("####### x"); #expect(p.heading == nil); #expect(p.marker == nil) }
+    @Test func noHeadingInsideCode() {
+        let ns = "T\n```\n### x\n```\n### y" as NSString
+        let (_, lines) = MarkdownParser.parseDocument(ns)
+        #expect(lines[2].heading == nil); #expect(lines[2].isCode)
+        #expect(lines[4].heading?.level == 3)
+    }
+    @Test func snippetStripsAllLevels() {
+        #expect(NoteListing.snippet(of: "T\n###### Six") == "Six")
+        #expect(NoteListing.snippet(of: "T\n### Three **b**") == "Three b")
+    }
     @Test func indentedIsPlain() { #expect(MarkdownParser.parse(" # x").heading == nil); #expect(MarkdownParser.parse("  ## x").heading == nil) }
     @Test func needsSpace() { #expect(MarkdownParser.parse("#tag").heading == nil); #expect(MarkdownParser.parse("##").heading == nil); #expect(MarkdownParser.parse("#").heading == nil) }
     @Test func emptyHeadingContent() { let p = MarkdownParser.parse("# "); #expect(p.heading?.level == 1); #expect(!p.isBlank) }
@@ -42,6 +57,7 @@ import Testing
         #expect(ret("# Title", caret: 7) == nil)
         #expect(ret("## Sec", caret: 6) == nil)
         #expect(ret("x\n# Title", caret: 4) == nil)
+        #expect(ret("x\n#### Four", caret: 11) == nil)
     }
     @Test func tabIndentsLikePlainLine() {
         let r = MarkdownEditing.indent(in: "# T" as NSString, selection: NSRange(location: 3, length: 0))

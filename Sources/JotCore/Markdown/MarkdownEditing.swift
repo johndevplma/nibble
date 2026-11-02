@@ -26,13 +26,31 @@ public enum MarkdownEditing {
 
     // MARK: Return
 
-    /// Return key handling for list items. Returns nil to let the default newline happen.
+    /// Return key handling for list items, quotes and code. Returns nil to let the default newline happen.
     public static func returnEdit(in ns: NSString, selection: NSRange) -> EditResult? {
         guard selection.length == 0 else { return nil }
         let caret = selection.location
         let info = TextLines.lineRange(in: ns, at: caret)
-        let parsed = MarkdownParser.parse(ns.substring(with: info.range) as NSString)
         let rel = caret - info.range.location
+        if CodeBlocks.role(ofLineAt: info.range.location, in: CodeBlocks.find(in: ns)) != nil {
+            // Code: a newline keeping the line's leading whitespace (up to the caret); never a list.
+            let line = ns.substring(with: info.range) as NSString
+            var k = 0
+            while k < rel, k < line.length, MarkdownParser.isSpace(line.character(at: k)) { k += 1 }
+            let ins = "\n" + line.substring(to: k)
+            return EditResult(edits: [TextEdit(range: selection, replacement: ins)], selection: NSRange(location: caret + (ins as NSString).length, length: 0))
+        }
+        let parsed = MarkdownParser.parse(ns.substring(with: info.range) as NSString)
+        if parsed.isQuote {
+            guard rel >= parsed.contentStart else { return nil }
+            if parsed.isContentEmpty {
+                // Empty quote line: remove the marker, ending the quote.
+                return EditResult(edits: [TextEdit(range: NSRange(location: info.range.location, length: parsed.contentStart), replacement: "")],
+                                  selection: NSRange(location: info.range.location, length: 0))
+            }
+            let ins = "\n> "
+            return EditResult(edits: [TextEdit(range: selection, replacement: ins)], selection: NSRange(location: caret + 3, length: 0))
+        }
         guard let marker = parsed.marker else {
             // Keep indentation on plain indented lines.
             guard parsed.indentLength > 0, !parsed.isBlank, rel >= parsed.indentLength else { return nil }
@@ -74,12 +92,26 @@ public enum MarkdownEditing {
         return out
     }
 
+    /// Tab. List/plain lines indent by one level from the line start. In code, a caret inserts two
+    /// spaces at the caret and a selection indents its content lines by two spaces; fence lines
+    /// and quote lines are left alone (an indented fence or `>` would stop being one).
     public static func indent(in ns: NSString, selection: NSRange) -> EditResult {
         let lines = selectedLines(in: ns, selection: selection)
+        let blocks = CodeBlocks.find(in: ns)
+        if selection.length == 0, let role = CodeBlocks.role(ofLineAt: lines[0].range.location, in: blocks) {
+            guard role == .content else { return EditResult(edits: [], selection: selection) }
+            let edits = [TextEdit(range: selection, replacement: indentUnit)]
+            return EditResult(edits: edits, selection: mapSelection(selection, through: edits))
+        }
         var edits: [TextEdit] = []
         for l in lines {
             let s = ns.substring(with: l.range) as NSString
+            if let role = CodeBlocks.role(ofLineAt: l.range.location, in: blocks) {
+                if role == .content { edits.append(TextEdit(range: NSRange(location: l.range.location, length: 0), replacement: indentUnit)) }
+                continue
+            }
             let parsed = MarkdownParser.parse(s)
+            if parsed.isQuote { continue }
             if let m = parsed.marker, case .numbered(let n) = m.kind, n != 1, let r = m.numberRange {
                 // One edit covering indent + number so the two changes can't be ordered ambiguously.
                 edits.append(TextEdit(range: NSRange(location: l.range.location, length: NSMaxRange(r)),
@@ -91,13 +123,19 @@ public enum MarkdownEditing {
         return EditResult(edits: edits, selection: mapSelection(selection, through: edits))
     }
 
+    /// Shift-Tab. In code: removes up to two leading spaces (never tabs, no renumbering).
     public static func outdent(in ns: NSString, selection: NSRange) -> EditResult {
         let lines = selectedLines(in: ns, selection: selection)
+        let blocks = CodeBlocks.find(in: ns)
         var edits: [TextEdit] = []
         for l in lines {
             let s = ns.substring(with: l.range) as NSString
             var k = 0
             while k < 2, k < s.length, s.character(at: k) == 0x20 { k += 1 }
+            if CodeBlocks.role(ofLineAt: l.range.location, in: blocks) != nil {
+                if k > 0 { edits.append(TextEdit(range: NSRange(location: l.range.location, length: k), replacement: "")) }
+                continue
+            }
             if k == 0, s.length > 0, s.character(at: 0) == 0x09 { k = 1 }
             guard k > 0 else { continue }
             edits.append(TextEdit(range: NSRange(location: l.range.location, length: k), replacement: ""))
@@ -256,8 +294,92 @@ public enum MarkdownEditing {
     // MARK: Paste
 
     public static func sanitizePaste(_ s: String) -> String {
-        s.replacingOccurrences(of: "\r\n", with: "\n")
-         .replacingOccurrences(of: "\r", with: "\n")
-         .replacingOccurrences(of: "\t", with: indentUnit)
+        normalizeLineEndings(s).replacingOccurrences(of: "\t", with: indentUnit)
+    }
+
+    /// Paste into a code block: verbatim except CRLF / CR → LF (tabs stay tabs).
+    public static func sanitizePaste(_ s: String, inCode: Bool) -> String {
+        inCode ? normalizeLineEndings(s) : sanitizePaste(s)
+    }
+
+    static func normalizeLineEndings(_ s: String) -> String {
+        s.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    }
+
+    // MARK: Slash commands
+
+    public enum SlashCommand: String, CaseIterable, Sendable { case code, quote }
+
+    /// The command a line's text would trigger: exactly `/code` or `/quote` (case-insensitive).
+    public static func slashCommand(named text: String) -> SlashCommand? {
+        let t = text.lowercased()
+        return SlashCommand.allCases.first { "/" + $0.rawValue == t }
+    }
+
+    /// After `inserted` ("\n" or " ") was inserted at `location` (post-edit coordinates): when the
+    /// text before it on its line is exactly `/code` or `/quote` at column 0 and it ended the line,
+    /// replaces the command and the inserted character. `/code` → an empty fenced block with the
+    /// caret on its content line; `/quote` → `> `. Never inside a code block, never on line 0.
+    public static func slashCommandEdit(in ns: NSString, insertedAt location: Int, inserted: String) -> EditResult? {
+        guard inserted == "\n" || inserted == " ", location < ns.length,
+              ns.substring(with: NSRange(location: location, length: 1)) == inserted else { return nil }
+        let line = TextLines.lineRange(in: ns, at: location)
+        let start = line.range.location
+        guard start > 0, location > start else { return nil }
+        if inserted == " " { guard location + 1 == NSMaxRange(line.range) else { return nil } }
+        else { guard location == NSMaxRange(line.range) else { return nil } }
+        guard let cmd = slashCommand(named: ns.substring(with: NSRange(location: start, length: location - start))),
+              CodeBlocks.role(ofLineAt: start, in: CodeBlocks.find(in: ns)) == nil else { return nil }
+        let r = NSRange(location: start, length: location + 1 - start)
+        switch cmd {
+        case .code: return EditResult(edits: [TextEdit(range: r, replacement: "```\n\n```")], selection: NSRange(location: start + 4, length: 0))
+        case .quote: return EditResult(edits: [TextEdit(range: r, replacement: "> ")], selection: NSRange(location: start + 2, length: 0))
+        }
+    }
+
+    // MARK: Blocks (menu commands)
+
+    /// Format → Code Block. A selection: fences around the selected lines. A caret on an empty
+    /// line: an empty block there; a caret on a line with text: an empty block on a new line after
+    /// it. The title line is never put in a block. Nil inside an existing code block.
+    public static func insertCodeBlock(in ns: NSString, selection: NSRange) -> EditResult? {
+        let blocks = CodeBlocks.find(in: ns)
+        let lines = selectedLines(in: ns, selection: selection)
+        guard !lines.contains(where: { CodeBlocks.role(ofLineAt: $0.range.location, in: blocks) != nil }) else { return nil }
+        let body = lines.filter { $0.range.location > 0 }
+        if selection.length > 0, let first = body.first, let last = body.last {
+            let edits = [TextEdit(range: NSRange(location: first.range.location, length: 0), replacement: "```\n"),
+                         TextEdit(range: NSRange(location: NSMaxRange(last.range), length: 0), replacement: "\n```")]
+            return EditResult(edits: edits, selection: mapSelection(selection, through: edits))
+        }
+        let line = lines[lines.count - 1]
+        if line.range.location > 0, line.range.length == 0 {
+            return EditResult(edits: [TextEdit(range: line.range, replacement: "```\n\n```")],
+                              selection: NSRange(location: line.range.location + 4, length: 0))
+        }
+        let at = NSMaxRange(line.range)
+        return EditResult(edits: [TextEdit(range: NSRange(location: at, length: 0), replacement: "\n```\n\n```")],
+                          selection: NSRange(location: at + 5, length: 0))
+    }
+
+    /// Format → Quote: toggles `> ` on the selected lines (all quoted → unquote, else quote the
+    /// rest). Skips the title line and code lines; nil when nothing is left.
+    public static func toggleQuote(in ns: NSString, selection: NSRange) -> EditResult? {
+        let blocks = CodeBlocks.find(in: ns)
+        let lines = selectedLines(in: ns, selection: selection).filter {
+            $0.range.location > 0 && CodeBlocks.role(ofLineAt: $0.range.location, in: blocks) == nil
+        }
+        guard !lines.isEmpty else { return nil }
+        let parsed = lines.map { MarkdownParser.parse(ns.substring(with: $0.range) as NSString) }
+        var edits: [TextEdit] = []
+        if parsed.allSatisfy(\.isQuote) {
+            for (l, p) in zip(lines, parsed) { edits.append(TextEdit(range: NSRange(location: l.range.location, length: p.quote!.length), replacement: "")) }
+        } else {
+            for (l, p) in zip(lines, parsed) where !p.isQuote {
+                // A bare ">" line becomes "> " rather than "> >".
+                edits.append(TextEdit(range: NSRange(location: l.range.location, length: 0), replacement: "> "))
+            }
+        }
+        return EditResult(edits: edits, selection: mapSelection(selection, through: edits))
     }
 }

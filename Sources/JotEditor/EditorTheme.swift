@@ -12,6 +12,11 @@ extension NSAttributedString.Key {
     static let jotMarker = NSAttributedString.Key("jotMarker")
     /// On the first character of a line that has children: NSNumber(bool: collapsed).
     static let jotFoldable = NSAttributedString.Key("jotFoldable")
+    /// On every line of a fenced code block (fences included): NSNumber(block start offset), so
+    /// adjacent blocks stay separate runs. The layout manager draws the panel behind the run.
+    static let jotCode = NSAttributedString.Key("jotCode")
+    /// On every quote line (not the title). Consecutive lines form one run = one bar.
+    static let jotQuote = NSAttributedString.Key("jotQuote")
 }
 
 enum MarkerDecoration: Int {
@@ -45,6 +50,17 @@ public struct EditorColors: Equatable {
     var tertiaryInk: NSColor { Self.alpha(secondaryInk, 0.55) }
     /// Bullet dots: ink, softened.
     var bulletInk: NSColor { Self.alpha(ink, 0.5) }
+    /// Code block panel: a faint wash of ink (a touch stronger in dark, where light-on-dark washes read weaker).
+    var codePanel: NSColor {
+        let ink = ink
+        return NSColor(name: nil) { appearance in
+            let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let c = Self.resolve(ink, in: appearance)
+            return c.withAlphaComponent(c.alphaComponent * (dark ? 0.075 : 0.05))
+        }
+    }
+    /// Quote bar: secondary ink, softened (calm in both appearances; no accent).
+    var quoteBar: NSColor { Self.alpha(secondaryInk, 0.5) }
     /// Selection background: accent at an alpha that reads on paper in both appearances.
     var selection: NSColor {
         let accent = accent
@@ -73,7 +89,12 @@ public struct EditorColors: Equatable {
 }
 
 /// What a line is styled as. Line 0 is always the title (see `MarkdownStyler.role`).
-enum LineRole: Equatable { case title, heading1, heading2, body }
+enum LineRole: Equatable {
+    case title, body
+    /// ATX heading, level 1…6.
+    case heading(Int)
+    static let heading1 = LineRole.heading(1), heading2 = LineRole.heading(2)
+}
 
 /// Font, colors and measure for the editor.
 public struct EditorTheme: Equatable {
@@ -96,14 +117,19 @@ public struct EditorTheme: Equatable {
     public static let defaultTitleScale: CGFloat = 1.5
     static let heading1Scale: CGFloat = 1.45
     static let heading2Scale: CGFloat = 1.2
+    static let heading3Scale: CGFloat = 1.1
+
+    /// h1 1.45×, h2 1.2×, h3 1.1×, h4–h6 body size.
+    static func headingScale(_ level: Int) -> CGFloat {
+        switch level { case 1: heading1Scale; case 2: heading2Scale; case 3: heading3Scale; default: 1 }
+    }
 
     /// Base font of a line before inline styles.
     func font(for role: LineRole) -> NSFont {
         switch role {
         case .body: font
         case .title: Self.weighted(font, size: (font.pointSize * titleScale).rounded(), weight: .bold)
-        case .heading1: Self.weighted(font, size: (font.pointSize * Self.heading1Scale).rounded(), weight: .semibold)
-        case .heading2: Self.weighted(font, size: (font.pointSize * Self.heading2Scale).rounded(), weight: .semibold)
+        case .heading(let l): Self.weighted(font, size: (font.pointSize * Self.headingScale(l)).rounded(), weight: .semibold)
         }
     }
 
@@ -111,15 +137,15 @@ public struct EditorTheme: Equatable {
         switch role {
         case .body: 1.32
         case .title: 1.1
-        case .heading1, .heading2: 1.15
+        case .heading: 1.15
         }
     }
 
     func paragraphSpacingBefore(for role: LineRole) -> CGFloat {
         switch role {
         case .body, .title: 0
-        case .heading1: (font.pointSize * 1.1).rounded()
-        case .heading2: (font.pointSize * 0.8).rounded()
+        case .heading(let l):
+            (font.pointSize * (l == 1 ? 1.1 : l == 2 ? 0.8 : l == 3 ? 0.6 : 0.5)).rounded()
         }
     }
 
@@ -127,7 +153,7 @@ public struct EditorTheme: Equatable {
         switch role {
         case .body: 3
         case .title: (font.pointSize * 0.7).rounded()
-        case .heading1, .heading2: (font.pointSize * 0.25).rounded()
+        case .heading: (font.pointSize * 0.25).rounded()
         }
     }
 
@@ -178,4 +204,19 @@ public struct EditorTheme: Equatable {
         return (lineFont.pointSize * scale).rounded()
     }
     var lineHeightMultiple: CGFloat { lineHeightMultiple(for: .body) }
+
+    // MARK: Code and quotes
+
+    /// Code block content: the system monospaced face at ~0.9× the body size.
+    var codeFont: NSFont { .monospacedSystemFont(ofSize: ((font.pointSize * 0.9) * 2).rounded() / 2, weight: .regular) }
+    /// Fence lines (```` ```swift ````): smaller, still mono.
+    var codeFenceFont: NSFont { .monospacedSystemFont(ofSize: ((font.pointSize * 0.78) * 2).rounded() / 2, weight: .regular) }
+    /// Inline `code`: mono at ~0.9× the line's font.
+    func inlineCodeFont(for base: NSFont) -> NSFont { .monospacedSystemFont(ofSize: ((base.pointSize * 0.9) * 2).rounded() / 2, weight: .regular) }
+    /// Left indent of quote text (the bar sits in it).
+    var quoteIndent: CGFloat { (font.pointSize * 1.1).rounded() }
+    /// Panel padding: how far the code panel reaches into the gutter / past the column on each side.
+    static let codePanelOutset: CGFloat = 10
+    static let codeSpacingAround: CGFloat = 6
+    static let codePanelBottomPadding: CGFloat = 5
 }

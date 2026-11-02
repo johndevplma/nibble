@@ -24,8 +24,9 @@ public struct LineMarker: Equatable, Sendable {
     public var numberRange: NSRange?
 }
 
-/// An ATX heading marker (`# ` or `## `) at the very start of a line. Only levels 1 and 2 are
-/// headings; `###`+ and indented `#` stay plain text. A heading line is never a list item.
+/// An ATX heading marker (`# ` … `###### `) at the very start of a line: exactly 1–6 `#`s and a
+/// space. `####### x`, `#x` and indented `#` stay plain text. A heading line is never a list item,
+/// and nothing inside a code block is a heading.
 public struct HeadingMarker: Equatable, Sendable {
     public var level: Int
     /// Range of the `#`s plus the trailing space, relative to the line start (always starts at 0).
@@ -33,8 +34,10 @@ public struct HeadingMarker: Equatable, Sendable {
 }
 
 public enum InlineStyle: Equatable, Sendable { case bold, italic, strikethrough
+    /// `` `code` `` (single backticks; the content is not parsed further).
+    case code
     public var delimiter: String {
-        switch self { case .bold: "**"; case .italic: "*"; case .strikethrough: "~~" }
+        switch self { case .bold: "**"; case .italic: "*"; case .strikethrough: "~~"; case .code: "`" }
     }
 }
 
@@ -56,12 +59,20 @@ public struct ParsedLine: Equatable, Sendable {
     public var spans: [InlineSpan]
     /// Length of the line excluding its terminator.
     public var length: Int
-    /// Offset where the content starts (after indent and list marker, or after the heading marker).
-    public var contentStart: Int { indentLength + (marker?.range.length ?? 0) + (heading?.range.length ?? 0) }
+    /// Offset where the content starts (after indent and list marker, or after the heading / quote marker).
+    public var contentStart: Int { indentLength + (marker?.range.length ?? 0) + (heading?.range.length ?? 0) + (quote?.length ?? 0) }
     public var isHeading: Bool { heading != nil }
     public var isListItem: Bool { marker != nil }
     public var isContentEmpty: Bool { contentStart >= length }
     public var isBlank: Bool
+    /// Quote marker (`> `, or a bare `>` filling the line) at offset 0, relative to the line start.
+    /// A quote line is never a heading or a list item.
+    public var quote: NSRange? = nil
+    /// Set when the line belongs to a fenced code block (see `CodeBlocks`). Code lines have no
+    /// marker, heading, quote or spans: their text is literal.
+    public var code: CodeLineRole? = nil
+    public var isQuote: Bool { quote != nil }
+    public var isCode: Bool { code != nil }
 }
 
 public enum MarkdownParser {
@@ -81,18 +92,29 @@ public enum MarkdownParser {
             let spans = parseInline(ns, from: NSMaxRange(h.range), to: len)
             return ParsedLine(indentLength: 0, marker: nil, heading: h, spans: spans, length: len, isBlank: false)
         }
+        if indent == 0, let q = parseQuote(ns) {
+            let spans = parseInline(ns, from: NSMaxRange(q), to: len)
+            return ParsedLine(indentLength: 0, marker: nil, spans: spans, length: len, isBlank: false, quote: q)
+        }
         let marker = parseMarker(ns, at: indent)
         let contentStart = indent + (marker?.range.length ?? 0)
         let spans = parseInline(ns, from: contentStart, to: len)
         return ParsedLine(indentLength: indent, marker: marker, spans: spans, length: len, isBlank: indent == len)
     }
 
-    /// `# ` or `## ` at offset 0 (the space is required).
+    /// `#{1,6} ` at offset 0 (the space is required).
     static func parseHeading(_ ns: NSString) -> HeadingMarker? {
         var n = 0
-        while n < ns.length, n < 3, ns.character(at: n) == 0x23 /* # */ { n += 1 }
-        guard n == 1 || n == 2, n < ns.length, ns.character(at: n) == 0x20 else { return nil }
+        while n < ns.length, n < 7, ns.character(at: n) == 0x23 /* # */ { n += 1 }
+        guard (1...6).contains(n), n < ns.length, ns.character(at: n) == 0x20 else { return nil }
         return HeadingMarker(level: n, range: NSRange(location: 0, length: n + 1))
+    }
+
+    /// `> ` at offset 0, or a line that is exactly `>`. No nesting: `> > x` is a quote whose text is `> x`.
+    static func parseQuote(_ ns: NSString) -> NSRange? {
+        guard ns.length > 0, ns.character(at: 0) == 0x3E /* > */ else { return nil }
+        if ns.length == 1 { return NSRange(location: 0, length: 1) }
+        return ns.character(at: 1) == 0x20 ? NSRange(location: 0, length: 2) : nil
     }
 
     static func hasPrefix(_ ns: NSString, _ p: String, at i: Int) -> Bool {
@@ -133,12 +155,17 @@ public enum MarkdownParser {
 
     static func isSpace(_ c: unichar) -> Bool { c == 0x20 || c == 0x09 }
 
-    /// Line-local inline parser for `**bold**`, `*italic*`, `~~strike~~` (nestable).
+    /// Line-local inline parser for `**bold**`, `*italic*`, `~~strike~~` (nestable) and `` `code` ``
+    /// (not nestable: nothing inside a code span is parsed).
     public static func parseInline(_ ns: NSString, from start: Int, to end: Int) -> [InlineSpan] {
         var spans: [InlineSpan] = []
         var i = start
         while i < end {
             let c = ns.character(at: i)
+            if c == 0x60 /* ` */ {
+                if let s = codeSpan(ns, at: i, end: end) { spans.append(s); i = NSMaxRange(s.range); continue }
+                i = backtickRunEnd(ns, at: i, end: end); continue
+            }
             if c == 0x7E, hasPrefix(ns, "~~", at: i), let s = closeSpan(ns, .strikethrough, at: i, end: end) {
                 spans.append(s); spans += parseInline(ns, from: s.contentRange.location, to: NSMaxRange(s.contentRange)); i = NSMaxRange(s.range); continue
             }
@@ -176,6 +203,8 @@ public enum MarkdownParser {
         var j = cs + 1
         while j + dl <= end {
             let c = ns.character(at: j)
+            // Delimiters inside a code span don't count.
+            if c == 0x60, let code = codeSpan(ns, at: j, end: end) { j = NSMaxRange(code.range); continue }
             if style == .italic, c == 0x2A {
                 if hasPrefix(ns, "**", at: j) {
                     // Nested bold inside italic: skip over a matched bold pair.
@@ -192,6 +221,31 @@ public enum MarkdownParser {
                 if style == .bold { while close + dl < end, ns.character(at: close + dl) == 0x2A { close += 1 } }
                 return InlineSpan(style: style, range: NSRange(location: i, length: close + dl - i),
                                   openRange: NSRange(location: i, length: dl), closeRange: NSRange(location: close, length: dl))
+            }
+            j += 1
+        }
+        return nil
+    }
+}
+
+extension MarkdownParser {
+    static func backtickRunEnd(_ ns: NSString, at i: Int, end: Int) -> Int {
+        var j = i
+        while j < end, ns.character(at: j) == 0x60 { j += 1 }
+        return j
+    }
+
+    /// A single-backtick code span starting at `i`: `` `x` `` with non-empty content. Runs of two or
+    /// more backticks are not spans (so ``` never starts one).
+    static func codeSpan(_ ns: NSString, at i: Int, end: Int) -> InlineSpan? {
+        guard i < end, ns.character(at: i) == 0x60, backtickRunEnd(ns, at: i, end: end) == i + 1 else { return nil }
+        var j = i + 1
+        while j < end {
+            if ns.character(at: j) == 0x60 {
+                let runEnd = backtickRunEnd(ns, at: j, end: end)
+                guard runEnd == j + 1, j > i + 1 else { return nil }
+                return InlineSpan(style: .code, range: NSRange(location: i, length: j + 1 - i),
+                                  openRange: NSRange(location: i, length: 1), closeRange: NSRange(location: j, length: 1))
             }
             j += 1
         }
