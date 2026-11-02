@@ -82,7 +82,7 @@ import Testing
     }
     @Test func hiddenWhenCaretAway() {
         #expect(hidden(0) == [NSRange(location: 10, length: 3)])
-        #expect(hidden(14) == [NSRange(location: 10, length: 3)])
+        #expect(hidden(17) == [NSRange(location: 10, length: 3)])   // next line
         #expect(InlineReveal.hiddenMarkerRanges(line, lineStart: 10, selection: nil) == [NSRange(location: 10, length: 3)])
     }
     @Test func revealedAtEdgesAndInside() {
@@ -92,7 +92,17 @@ import Testing
     }
     @Test func selectionOverlapReveals() {
         #expect(hidden(12, length: 3).isEmpty)
-        #expect(hidden(13, length: 3) == [NSRange(location: 10, length: 3)])  // starts after the marker
+        #expect(hidden(13, length: 3).isEmpty)                            // on the line, after the marker
+        #expect(hidden(17, length: 3) == [NSRange(location: 10, length: 3)])  // on another line
+    }
+    @Test func staysRevealedWhileTypingTheHeading() {
+        #expect(hidden(14).isEmpty)
+        #expect(hidden(16).isEmpty)   // end of line
+    }
+    @Test func titleKeepsTheMarkerRule() {
+        let title = MarkdownParser.parse("# Title")
+        #expect(InlineReveal.hiddenMarkerRanges(title, lineStart: 0, selection: NSRange(location: 7, length: 0)) == [NSRange(location: 0, length: 2)])
+        #expect(InlineReveal.hiddenMarkerRanges(title, lineStart: 0, selection: NSRange(location: 2, length: 0)).isEmpty)
     }
     @Test func headingAndInlineTogether() {
         let l = MarkdownParser.parse("# a **b**")

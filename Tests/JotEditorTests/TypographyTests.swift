@@ -89,7 +89,19 @@ import Testing
             #expect(c.hiddenRanges().isEmpty, "caret \(loc)")
         }
         c.caret(7)
+        #expect(c.hiddenRanges().isEmpty)     // still on the heading line
+        c.caret(10)
         #expect(c.hiddenRanges() == [NSRange(location: 2, length: 3)])
+    }
+
+    @Test func typingAHeadingKeepsItsMarkerVisible() {
+        let (c, _) = editor("T\nbody")
+        c.caret(2)
+        c.type("#### new")
+        #expect(c.hiddenRanges().isEmpty)
+        c.caret(c.string.count)            // move to the end of the note (same line here)
+        c.textView.insertNewline(nil)
+        #expect(c.hiddenRanges() == [NSRange(location: 2, length: 5)])
     }
 
     @Test func backspaceAtContentStartDeletesVisibleSpace() {
@@ -110,6 +122,8 @@ import Testing
         #expect(c.textView.selectedRange().location == 4)
         c.textView.moveRight(nil); c.textView.moveRight(nil); c.textView.moveRight(nil)
         #expect(c.textView.selectedRange().location == 7)
+        #expect(c.hiddenRanges().isEmpty)
+        c.caret(10)
         #expect(c.hiddenRanges() == [NSRange(location: 2, length: 3)])
     }
 
