@@ -1,9 +1,28 @@
 import Foundation
 
-/// `<ws>/.jot/state.json`: collapse state keyed by workspace-relative note path.
+/// `<ws>/.jot/state.json`: collapse state and pins keyed by workspace-relative note path.
 struct WorkspaceState: Codable {
-    struct Entry: Codable { var collapsed: [CollapsedLine] }
+    struct Entry: Codable {
+        var collapsed: [CollapsedLine] = []
+        var pinned: Bool?
+
+        init() {}
+        // Files written before pins existed have no `pinned`; entries with only a pin have no collapse state.
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            collapsed = try c.decodeIfPresent([CollapsedLine].self, forKey: .collapsed) ?? []
+            pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned)
+        }
+        var isEmpty: Bool { collapsed.isEmpty && pinned == nil }
+    }
     var notes: [String: Entry] = [:]
+
+    /// Changes one note's entry, dropping it once it holds nothing.
+    mutating func update(_ path: String, _ change: (inout Entry) -> Void) {
+        var e = notes[path] ?? Entry()
+        change(&e)
+        notes[path] = e.isEmpty ? nil : e
+    }
 
     static func url(for ws: URL) -> URL { ws.appendingPathComponent(".jot/state.json") }
 

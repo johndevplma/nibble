@@ -16,6 +16,7 @@ struct JotApp: App {
             }
             CommandGroup(after: .sidebar) {
                 FocusModeCommand(model: delegate.model, showMainWindow: delegate.showMainWindow)
+                Menu("Sort Notes By") { NoteSortMenuItems(settings: delegate.model.settings) }
             }
             // Edit: ⌘V pastes with formatting (rich text → Markdown); ⇧⌘V pastes values only.
             // (The system "Paste and Match Style" ⌥⇧⌘V stays as an alias of the plain paste.)

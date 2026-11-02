@@ -32,6 +32,7 @@ public struct NoteItem: Hashable {
     public var url: URL
     public var title: String
     public var modified: Date
+    public var created: Date
 }
 
 public indirect enum TreeNode: Identifiable, Hashable {

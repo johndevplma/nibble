@@ -12,8 +12,48 @@ public struct NoteSummary: Identifiable, Hashable, Sendable {
     public var titleMatches: [NSRange]
     public var snippetMatches: [NSRange]
     public var modified: Date
+    public var created: Date
     /// Folder path relative to the workspace ("" for the top level).
     public var folder: String
+    public var pinned: Bool
+}
+
+/// Note list order (View → Sort By, and the list header's menu). App-wide, not per folder.
+public struct NoteSort: Equatable, Sendable {
+    public enum Field: String, CaseIterable, Sendable {
+        case edited, created, title
+        public var displayName: String {
+            switch self { case .edited: "Date Edited"; case .created: "Date Created"; case .title: "Title" }
+        }
+    }
+    public var field: Field
+    /// Dates: oldest first. Title: A to Z.
+    public var ascending: Bool
+    public init(field: Field, ascending: Bool) { self.field = field; self.ascending = ascending }
+
+    /// Date Edited, newest first.
+    public static let standard = NoteSort(field: .edited, ascending: false)
+    /// What a field starts with when picked: dates newest first, titles A to Z.
+    public static func defaultOrder(for field: Field) -> NoteSort { NoteSort(field: field, ascending: field == .title) }
+
+    /// Labels for the two directions of the current field.
+    public var directionNames: (ascending: String, descending: String) {
+        field == .title ? ("A to Z", "Z to A") : ("Oldest First", "Newest First")
+    }
+
+    public static let fieldKey = "jot.sortField"
+    public static let ascendingKey = "jot.sortAscending"
+
+    /// Missing or unknown values read as `.standard`.
+    public static func load(from defaults: UserDefaults) -> NoteSort {
+        guard let f = defaults.string(forKey: fieldKey).flatMap(Field.init(rawValue:)) else { return .standard }
+        return NoteSort(field: f, ascending: defaults.object(forKey: ascendingKey) as? Bool ?? defaultOrder(for: f).ascending)
+    }
+
+    public func save(to defaults: UserDefaults) {
+        defaults.set(field.rawValue, forKey: Self.fieldKey)
+        defaults.set(ascending, forKey: Self.ascendingKey)
+    }
 }
 
 /// What the note list shows.
@@ -94,16 +134,28 @@ public enum NoteListing {
         return nil
     }
 
-    /// Newest first; ties by title.
-    public static func sorted(_ notes: [NoteSummary]) -> [NoteSummary] {
-        notes.sorted { $0.modified != $1.modified ? $0.modified > $1.modified
-                       : $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    /// In `sort` order; with `pinnedFirst`, pinned notes lead (in the same order among themselves).
+    /// Ties: by title A to Z, then by date edited newest first.
+    public static func sorted(_ notes: [NoteSummary], by sort: NoteSort = .standard, pinnedFirst: Bool = false) -> [NoteSummary] {
+        func byTitle(_ a: NoteSummary, _ b: NoteSummary) -> ComparisonResult { a.title.localizedStandardCompare(b.title) }
+        return notes.sorted { a, b in
+            if pinnedFirst, a.pinned != b.pinned { return a.pinned }
+            let primary: ComparisonResult
+            switch sort.field {
+            case .edited: primary = a.modified == b.modified ? .orderedSame : (a.modified < b.modified ? .orderedAscending : .orderedDescending)
+            case .created: primary = a.created == b.created ? .orderedSame : (a.created < b.created ? .orderedAscending : .orderedDescending)
+            case .title: primary = byTitle(a, b)
+            }
+            if primary != .orderedSame { return sort.ascending ? primary == .orderedAscending : primary == .orderedDescending }
+            if sort.field != .title, byTitle(a, b) != .orderedSame { return byTitle(a, b) == .orderedAscending }
+            return a.modified > b.modified
+        }
     }
 }
 
 extension NoteStore {
-    /// Notes for the list column, newest first.
-    public func notes(in scope: NoteScope) -> [NoteSummary] {
+    /// Notes for the list column in `sort` order, pinned notes first.
+    public func notes(in scope: NoteScope, sort: NoteSort = .standard) -> [NoteSummary] {
         guard let ws = currentWorkspace else { return [] }
         let items: [NoteItem]
         switch scope {
@@ -114,17 +166,19 @@ extension NoteStore {
             if p == ws.url.path { items = directNotes(trees[ws.id] ?? []) }
             else { items = folderNode(p, in: trees[ws.id] ?? []).map { directNotes($0.children) } ?? [] }
         }
-        return NoteListing.sorted(items.map { summary($0, in: ws, text: text(for: $0)) })
+        return NoteListing.sorted(items.map { summary($0, in: ws, text: text(for: $0)) }, by: sort, pinnedFirst: true)
     }
 
-    /// The most recently modified notes in the current workspace (popover).
+    /// The most recently modified notes in the current workspace (popover; pins don't apply).
     public func recentNotes(limit: Int = 50) -> [NoteSummary] {
-        Array(notes(in: .allNotes).prefix(limit))
+        guard let ws = currentWorkspace else { return [] }
+        let all = allNoteItems(trees[ws.id] ?? []).map { summary($0, in: ws, text: text(for: $0)) }
+        return Array(NoteListing.sorted(all).prefix(limit))
     }
 
-    /// Workspace-wide search in titles and bodies (including unsaved text), newest first,
-    /// with match ranges for highlighting.
-    public func searchNotes(_ query: String) -> [NoteSummary] {
+    /// Workspace-wide search in titles and bodies (including unsaved text), in `sort` order
+    /// (pins don't apply), with match ranges for highlighting.
+    public func searchNotes(_ query: String, sort: NoteSort = .standard) -> [NoteSummary] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, let ws = currentWorkspace else { return [] }
         var out: [NoteSummary] = []
@@ -139,7 +193,7 @@ extension NoteStore {
             s.snippetMatches = NoteListing.matches(of: q, in: s.snippet)
             out.append(s)
         }
-        return NoteListing.sorted(out)
+        return NoteListing.sorted(out, by: sort)
     }
 
     // MARK: Helpers
@@ -152,7 +206,8 @@ extension NoteStore {
         let folderPath = n.url.deletingLastPathComponent().path
         let rel = folderPath == ws.url.path ? "" : String(folderPath.dropFirst(ws.url.path.count + 1))
         return NoteSummary(url: n.url, title: n.title, snippet: NoteListing.snippet(of: text),
-                           titleMatches: [], snippetMatches: [], modified: n.modified, folder: rel)
+                           titleMatches: [], snippetMatches: [], modified: n.modified, created: n.created,
+                           folder: rel, pinned: isPinned(n.url))
     }
 
     private func directNotes(_ nodes: [TreeNode]) -> [NoteItem] {

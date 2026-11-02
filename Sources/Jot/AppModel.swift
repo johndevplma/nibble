@@ -73,6 +73,7 @@ final class AppSettings {
     var theme: ThemePreference { didSet { theme.save(to: defaults); applyTheme() } }
     var titleSize: TitleSize { didSet { titleSize.save(to: defaults) } }
     var tabSize: Int { didSet { defaults.set(tabSize, forKey: TabSize.defaultsKey) } }
+    var noteSort: NoteSort { didSet { noteSort.save(to: defaults) } }
 
     static let systemFamily = "System"
     /// Apple's system serif (New York) and monospace (SF Mono). System fonts aren't listed among
@@ -90,6 +91,7 @@ final class AppSettings {
         theme = ThemePreference.load(from: defaults)
         titleSize = TitleSize.load(from: defaults)
         tabSize = TabSize.load(from: defaults)
+        noteSort = NoteSort.load(from: defaults)
     }
 
     /// App-wide: the main window, popover and Settings all inherit NSApp.appearance.
