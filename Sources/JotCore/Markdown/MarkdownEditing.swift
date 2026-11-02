@@ -197,6 +197,11 @@ public enum MarkdownEditing {
 
     public static func toggleInline(_ style: InlineStyle, in ns: NSString, selection: NSRange) -> EditResult? {
         let info = TextLines.lineRange(in: ns, at: selection.location)
+        var selection = selection
+        // A whole-line selection (triple click) includes the line break: style just the content.
+        if NSMaxRange(selection) > NSMaxRange(info.range), NSMaxRange(selection) <= NSMaxRange(info.enclosingRange) {
+            selection.length = NSMaxRange(info.range) - selection.location
+        }
         guard NSMaxRange(selection) <= NSMaxRange(info.range) else { return nil }  // single line only
         let lineStart = info.range.location
         let parsed = MarkdownParser.parse(ns.substring(with: info.range) as NSString)

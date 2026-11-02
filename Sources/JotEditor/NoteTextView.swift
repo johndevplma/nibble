@@ -5,6 +5,19 @@ import JotCore
 /// Key handling is forwarded to `NoteEditorController`.
 public final class NoteTextView: NSTextView {
     weak var controller: NoteEditorController?
+    /// Extra height below the text so the last line can scroll up to the top ("scroll past end").
+    var scrollPastEnd = false { didSet { if oldValue != scrollPastEnd { setFrameSize(frame.size) } } }
+
+    public override func setFrameSize(_ newSize: NSSize) {
+        var size = newSize
+        if scrollPastEnd, let lm = layoutManager, let tc = textContainer, let clip = enclosingScrollView?.contentView {
+            // Recompute from the used rect each time so the extra never accumulates.
+            let used = lm.usedRect(for: tc).height + textContainerInset.height * 2
+            let line = lm.defaultLineHeight(for: font ?? .systemFont(ofSize: 14))
+            size.height = max(clip.bounds.height, used + max(0, clip.bounds.height - line - textContainerInset.height * 2))
+        }
+        super.setFrameSize(size)
+    }
 
     public override func insertNewline(_ sender: Any?) {
         if !hasMarkedText(), controller?.handleReturn() == true { return }
