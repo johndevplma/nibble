@@ -226,9 +226,35 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         let repl = new.substring(with: NSRange(location: p, length: new.length - p - s))
         let edit = TextEdit(range: range, replacement: repl)
         let sel = MarkdownEditing.mapSelection(textView.selectedRange(), through: [edit])
+        // Long blocks before the edit, by their start after it (nil = start was replaced).
+        let delta = (repl as NSString).length - range.length
+        let longBefore = Set(styler.longBlocks(storage).compactMap { b -> Int? in
+            if b.start < range.location { return b.start }
+            if b.start >= NSMaxRange(range) { return b.start + delta }
+            return nil
+        })
         isAutoFormatting = true
         apply(EditResult(edits: [edit], selection: sel), actionName: nil, viaTextView: textView.isEditable)
         isAutoFormatting = false
+        truncateBlocksGrownByOtherEditor(longBefore: longBefore)
+    }
+
+    /// A block that became long through an edit from elsewhere (the other editor, a disk reload)
+    /// opens truncated here like on load, unless the caret is in it. Blocks that were already long
+    /// keep this editor's state; the no-truncate-under-you rule is for the editor being typed in.
+    func truncateBlocksGrownByOtherEditor(longBefore: Set<Int>) {
+        let sel = textView.selectedRange()
+        var changed = false
+        for b in styler.longBlocks(storage) where !longBefore.contains(b.start) && !styler.isTruncated(storage, b) {
+            let block = NSRange(location: b.start, length: NSMaxRange(b.tail) - b.start)
+            if NSLocationInRange(sel.location, block) || NSMaxRange(block) == sel.location && sel.location == storage.length { continue }
+            styler.setTruncated(storage, b, true)
+            changed = true
+        }
+        guard changed else { return }
+        styler.refreshTruncation(storage, selection: sel)
+        invalidateAllLayout()
+        redisplayAfterFoldChange()
     }
 
     // MARK: Editing primitives
