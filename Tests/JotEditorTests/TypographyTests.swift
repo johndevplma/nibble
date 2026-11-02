@@ -292,3 +292,24 @@ import Testing
         #expect(abs(c.para(at: 14).headIndent - (4 * space + marker)) < 0.5)
     }
 }
+
+@MainActor @Suite struct SystemDesignFontTests {
+    @Test(arguments: ["serif", "mono"])
+    func titleHeadingsBoldItalicStayInFamily(_ design: String) {
+        let font = design == "serif"
+            ? NSFont(descriptor: NSFont.systemFont(ofSize: 16).fontDescriptor.withDesign(.serif)!, size: 16)!
+            : NSFont.monospacedSystemFont(ofSize: 16, weight: .regular)
+        let (c, _) = makeEditor("Title\n# Head\nplain **bold** *it*")
+        c.theme = EditorTheme(font: font)
+        let family = font.familyName
+        let title = c.font(at: 0), h1 = c.font(at: 8), body = c.font(at: 13)
+        let bold = c.font(at: 21), italic = c.font(at: 29)
+        for f in [title, h1, body, bold, italic] { #expect(f.familyName == family) }
+        #expect(title.pointSize > h1.pointSize)
+        #expect(NSFontManager.shared.traits(of: bold).contains(.boldFontMask))
+        #expect(NSFontManager.shared.traits(of: title).contains(.boldFontMask))
+        let italicOK = NSFontManager.shared.traits(of: italic).contains(.italicFontMask)
+            || c.storage.attribute(.obliqueness, at: 29, effectiveRange: nil) != nil
+        #expect(italicOK)
+    }
+}

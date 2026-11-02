@@ -36,7 +36,7 @@ private struct GeneralSettings: View {
         Form {
             Section("Editor") {
                 Picker("Font", selection: $settings.family) {
-                    Text(AppSettings.systemFamily).tag(AppSettings.systemFamily)
+                    ForEach(AppSettings.systemFamilies, id: \.self) { Text($0).tag($0) }
                     Divider()
                     ForEach(Self.families, id: \.self) { Text($0).tag($0) }
                 }
