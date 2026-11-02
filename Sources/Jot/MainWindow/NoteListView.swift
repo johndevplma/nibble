@@ -13,8 +13,12 @@ struct NoteListView: View {
     private var searching: Bool { !query.isEmpty }
 
     var body: some View {
-        let notes = searching ? store.searchNotes(query) : store.notes(in: model.listScope)
+        let sort = model.settings.noteSort
+        let notes = searching ? store.searchNotes(query, sort: sort) : store.notes(in: model.listScope, sort: sort)
         let showFolder = searching || model.listScope == .allNotes
+        // Pinned notes lead the list (not search results); labeled only when both groups show.
+        let pinnedCount = searching ? 0 : notes.prefix { $0.pinned }.count
+        let sectioned = pinnedCount > 0 && pinnedCount < notes.count
         VStack(spacing: 0) {
             header(count: notes.count)
             if notes.isEmpty {
@@ -22,8 +26,11 @@ struct NoteListView: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 2) {
-                        ForEach(notes) { n in
-                            NoteListRow(note: n, showFolder: showFolder, model: model)
+                        ForEach(Array(notes.enumerated()), id: \.element.id) { i, n in
+                            if sectioned, i == 0 { sectionLabel("Pinned") }
+                            if sectioned, i == pinnedCount { sectionLabel("Notes").padding(.top, 8) }
+                            NoteListRow(note: n, showFolder: showFolder, showPin: !sectioned && n.pinned,
+                                        dateField: sort.field, model: model)
                         }
                     }
                     .padding(.horizontal, 8)
@@ -58,10 +65,33 @@ struct NoteListView: View {
                 .monospacedDigit()
                 .foregroundStyle(Color.inkSecondary)
                 .fixedSize()
+            Menu {
+                NoteSortMenuItems(settings: model.settings)
+            } label: {
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.callout)
+                    .foregroundStyle(Color.inkSecondary)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Sort notes by \(model.settings.noteSort.field.displayName)")
+            .accessibilityLabel("Sort Notes")
         }
         .padding(.horizontal, 18)
         .padding(.top, 10)
         .padding(.bottom, 8)
+    }
+
+    private func sectionLabel(_ title: String) -> some View {
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Color.inkSecondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.top, 2)
+            .padding(.bottom, 2)
+            .accessibilityAddTraits(.isHeader)
     }
 
     @ViewBuilder private var emptyState: some View {
@@ -74,9 +104,30 @@ struct NoteListView: View {
                        actionTitle: "New Note", accent: model.accentColor) { actions.newNote(model, in: u) }
         } else {
             PaperEmptyState(symbol: "square.and.pencil", title: "No notes yet",
-                       message: "Notes you write in this workspace appear here, newest first.",
+                       message: "Notes you write in this workspace appear here.",
                        actionTitle: "New Note", accent: model.accentColor) { actions.newNote(model) }
         }
+    }
+}
+
+/// Sort field and direction pickers (list header menu and View → Sort Notes By).
+struct NoteSortMenuItems: View {
+    let settings: AppSettings
+
+    var body: some View {
+        let sort = settings.noteSort
+        Picker("Sort By", selection: Binding(get: { sort.field },
+                                             set: { settings.noteSort = $0 == sort.field ? sort : .defaultOrder(for: $0) })) {
+            ForEach(NoteSort.Field.allCases, id: \.self) { Text($0.displayName).tag($0) }
+        }
+        .pickerStyle(.inline)
+        Divider()
+        Picker("Order", selection: Binding(get: { sort.ascending },
+                                           set: { settings.noteSort = NoteSort(field: sort.field, ascending: $0) })) {
+            Text(sort.directionNames.descending).tag(false)
+            Text(sort.directionNames.ascending).tag(true)
+        }
+        .pickerStyle(.inline)
     }
 }
 
@@ -84,6 +135,10 @@ struct NoteListView: View {
 struct NoteListRow: View {
     let note: NoteSummary
     let showFolder: Bool
+    /// Pin glyph before the title (when the list has no Pinned section to say so).
+    let showPin: Bool
+    /// Date Created sort shows the creation date; otherwise the date edited.
+    let dateField: NoteSort.Field
     let model: AppModel
 
     @State private var hovering = false
@@ -103,14 +158,22 @@ struct NoteListRow: View {
                                   commit: { actions.commitNoteRename(model, note.url, to: $0) },
                                   cancel: { actions.cancelRename() })
             } else {
-                Text(SearchHighlight.text(note.title.isEmpty ? "Untitled" : note.title,
-                                    note.title.isEmpty ? [] : note.titleMatches, selected: sel, accent: model.accentColor))
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(primary)
-                    .lineLimit(1).truncationMode(.tail)
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    if showPin {
+                        Image(systemName: "pin.fill")
+                            .font(.caption)
+                            .foregroundStyle(secondary)
+                            .accessibilityLabel("Pinned")
+                    }
+                    Text(SearchHighlight.text(note.title.isEmpty ? "Untitled" : note.title,
+                                        note.title.isEmpty ? [] : note.titleMatches, selected: sel, accent: model.accentColor))
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(primary)
+                        .lineLimit(1).truncationMode(.tail)
+                }
             }
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(NoteDateFormat.string(for: note.modified))
+                Text(NoteDateFormat.string(for: dateField == .created ? note.created : note.modified))
                     .foregroundStyle(primary.opacity(sel ? 0.95 : 0.8))
                     .monospacedDigit()
                     .fixedSize()
@@ -141,6 +204,8 @@ struct NoteListRow: View {
         .onHover { hovering = $0 }
         .onTapGesture { if actions.renamingPath != note.url.path { model.open(note.url) } }
         .contextMenu {
+            Button(note.pinned ? "Unpin Note" : "Pin Note") { model.store.setPinned(!note.pinned, for: note.url) }
+            Divider()
             Button("Rename") { actions.renamingPath = note.url.path }
             MoveToMenu(item: note.url, model: model)
             Button("Show in Finder") { actions.revealInFinder(note.url) }

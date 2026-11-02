@@ -10,6 +10,8 @@ public final class NoteStore {
     }
     public var currentWorkspace: Workspace? { workspaces.first { $0.id == currentWorkspaceID } }
     public private(set) var trees: [UUID: [TreeNode]] = [:]
+    /// Bumped when a pin changes (workspace state isn't observed), so lists re-sort.
+    private var pinChanges = 0
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let saveDelay: Duration
@@ -123,7 +125,7 @@ public final class NoteStore {
     }
 
     private func listing(_ folder: URL) -> [TreeNode] {
-        let keys: [URLResourceKey] = [.isDirectoryKey, .contentModificationDateKey]
+        let keys: [URLResourceKey] = [.isDirectoryKey, .contentModificationDateKey, .creationDateKey]
         guard let items = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys,
                                                       options: [.skipsHiddenFiles]) else { return [] }
         var folders: [FolderItem] = [], notes: [NoteItem] = []
@@ -134,8 +136,9 @@ public final class NoteStore {
             if v?.isDirectory == true {
                 folders.append(FolderItem(url: u, name: u.lastPathComponent, children: listing(u)))
             } else if u.pathExtension.lowercased() == "md" {
+                let modified = v?.contentModificationDate ?? .distantPast
                 notes.append(NoteItem(url: u, title: u.deletingPathExtension().lastPathComponent,
-                                      modified: v?.contentModificationDate ?? .distantPast))
+                                      modified: modified, created: v?.creationDate ?? modified))
             }
         }
         folders.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -209,7 +212,13 @@ public final class NoteStore {
         guard doc.isDirty else { return }
         do {
             try fm.createDirectory(at: doc.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            // An atomic write replaces the file, which would reset its creation date (Date Created sort).
+            let created = try? doc.url.resourceValues(forKeys: [.creationDateKey]).creationDate
             try doc.text.write(to: doc.url, atomically: true, encoding: .utf8)
+            if let created {
+                var v = URLResourceValues(); v.creationDate = created
+                var u = doc.url; try? u.setResourceValues(v)
+            }
             doc.markSaved()
             refresh(containing: doc.url)
         } catch {
@@ -396,9 +405,28 @@ public final class NoteStore {
     public func setCollapsedLines(_ lines: [CollapsedLine], for url: URL) {
         guard let ws = workspace(containing: url) else { return }
         var s = state(ws)
-        s.notes[relativePath(url, in: ws)] = lines.isEmpty ? nil : .init(collapsed: lines)
+        s.update(relativePath(url, in: ws)) { $0.collapsed = lines }
         states[ws.id] = s
         s.save(ws.url)
+    }
+
+    // MARK: Pins
+
+    public func isPinned(_ url: URL) -> Bool {
+        _ = pinChanges
+        guard let ws = workspace(containing: url) else { return false }
+        return state(ws).notes[relativePath(url, in: ws)]?.pinned == true
+    }
+
+    /// Pinned notes sit at the top of the note list. Kept in `.jot/state.json` with the collapse
+    /// state, so a pin follows the note through renames, moves and the trash.
+    public func setPinned(_ pinned: Bool, for url: URL) {
+        guard let ws = workspace(containing: url) else { return }
+        var s = state(ws)
+        s.update(relativePath(url, in: ws)) { $0.pinned = pinned ? true : nil }
+        states[ws.id] = s
+        s.save(ws.url)
+        pinChanges += 1
     }
 
     private func state(_ ws: Workspace) -> WorkspaceState {
