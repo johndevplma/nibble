@@ -167,7 +167,15 @@ public struct EditorTheme: Equatable {
     /// Visual width of one indent level: the natural width of 2 spaces in the line's font.
     func indentStep(for lineFont: NSFont) -> CGFloat { 2 * width(" ", lineFont) }
     var indentStep: CGFloat { indentStep(for: font) }
-    /// Visual width reserved for a bullet or checkbox marker.
-    var markerWidth: CGFloat { (font.pointSize * 1.55).rounded() }
+    /// Visual width reserved for a line's marker, for a line whose font is `lineFont`. Bullets are
+    /// narrower than checkboxes and numbers so the gap before the text is about the same for all.
+    func markerWidth(for kind: LineMarkerKind, lineFont: NSFont) -> CGFloat {
+        let scale: CGFloat
+        switch kind {
+        case .bullet: scale = 1.0
+        case .checkbox, .numbered: scale = 1.45
+        }
+        return (lineFont.pointSize * scale).rounded()
+    }
     var lineHeightMultiple: CGFloat { lineHeightMultiple(for: .body) }
 }

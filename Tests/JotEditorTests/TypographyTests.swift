@@ -313,3 +313,13 @@ import Testing
         #expect(italicOK)
     }
 }
+
+@MainActor @Suite struct MarkerWidthTests {
+    @Test func bulletsAreTighterThanCheckboxes() {
+        let (c, _) = makeEditor("T\n- bullet\n- [ ] task\n1. one")
+        c.theme = EditorTheme(font: .systemFont(ofSize: 16))
+        #expect(c.para(at: 2).headIndent == 16)    // 1.0 × font
+        #expect(c.para(at: 11).headIndent == 23)   // 1.45 × font, rounded
+        #expect(c.para(at: 22).headIndent >= 23)
+    }
+}
