@@ -47,6 +47,13 @@ final class AppModel {
         selectedDocument = store.document(for: url)
     }
 
+    /// The popover leaves a note (back, close, workspace switch): flush it, and drop an empty
+    /// New Note nobody typed in, unless the main window is showing it.
+    func leavePopoverNote(_ doc: NoteDocument) {
+        store.flush(doc)
+        if selectedDocument !== doc { store.discardIfUntouched(doc) }
+    }
+
     func openInMainWindow(_ url: URL?) {
         if let url { open(url) }
         showMainWindow()
