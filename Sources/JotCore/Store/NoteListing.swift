@@ -142,7 +142,7 @@ extension NoteStore {
     // MARK: Helpers
 
     private func text(for item: NoteItem) -> String {
-        openDocumentText(item.url) ?? (try? String(contentsOf: item.url, encoding: .utf8)) ?? ""
+        openDocumentText(item.url) ?? cachedFileText(item.url, modified: item.modified)
     }
 
     private func summary(_ n: NoteItem, in ws: Workspace, text: String) -> NoteSummary {

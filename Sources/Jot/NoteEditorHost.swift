@@ -19,7 +19,7 @@ struct NoteEditorHost: NSViewRepresentable {
 
     func updateNSView(_ view: NSScrollView, context: Context) {
         let c = context.coordinator
-        c.controller.theme = model.fonts.theme
+        c.controller.theme = model.editorTheme(compact: isPopover)
         c.bind(document, focus: focusOnLoad)
     }
 
@@ -36,7 +36,7 @@ struct NoteEditorHost: NSViewRepresentable {
         init(model: AppModel, isPopover: Bool) {
             self.model = model
             self.isPopover = isPopover
-            controller = NoteEditorController(theme: model.fonts.theme, scrollPastEnd: !isPopover)
+            controller = NoteEditorController(theme: model.editorTheme(compact: isPopover), scrollPastEnd: !isPopover)
         }
 
         func bind(_ doc: NoteDocument?, focus: Bool) {

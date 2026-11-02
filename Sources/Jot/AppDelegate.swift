@@ -17,13 +17,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let env = ProcessInfo.processInfo.environment
         let delay = env["JOT_SAVE_DELAY"].flatMap(Double.init).map { Duration.milliseconds(Int($0 * 1000)) } ?? .milliseconds(400)
         model = AppModel(store: NoteStore(defaults: defaults, saveDelay: delay, renameDelay: max(delay, .seconds(1))),
-                         fonts: FontSettings(defaults: defaults))
+                         settings: AppSettings(defaults: defaults))
         super.init()
         model.showMainWindow = { [weak self] in self?.showMainWindow() }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Test hook: JOT_APPEARANCE=dark|light forces the app appearance (instead of changing system settings).
+        model.settings.applyTheme()
+        // Test hook: JOT_APPEARANCE=dark|light forces the appearance for this run (not saved).
         switch ProcessInfo.processInfo.environment["JOT_APPEARANCE"] {
         case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
         case "light": NSApp.appearance = NSAppearance(named: .aqua)
@@ -61,15 +62,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                              backing: .buffered, defer: false)
             w.title = "Jot"
+            w.identifier = FocusModeEscape.windowID
+            w.toolbarStyle = .unified
+            w.titleVisibility = .hidden      // the note title is on the paper; the toolbar stays quiet
+            w.tabbingMode = .disallowed
+            w.titlebarSeparatorStyle = .automatic
             w.isReleasedWhenClosed = false
             w.delegate = self
             let host = NSHostingController(rootView: MainWindowView(model: model))
             host.sizingOptions = []   // don't shrink the window to SwiftUI's fitting size
+            host.sceneBridgingOptions = [.toolbars, .title]
             w.contentViewController = host
-            w.setContentSize(NSSize(width: 920, height: 620))
-            w.contentMinSize = NSSize(width: 560, height: 360)
-            if !w.setFrameUsingName("JotMainWindow") || w.frame.width < 560 || w.frame.height < 360 {
-                w.setContentSize(NSSize(width: 920, height: 620))
+            // Three columns: sidebar 180 + list 220 + editor ≥ 320.
+            let minSize = NSSize(width: 760, height: 420)
+            w.setContentSize(NSSize(width: 1100, height: 700))
+            w.contentMinSize = minSize
+            if !w.setFrameUsingName("JotMainWindow") || w.frame.width < minSize.width || w.frame.height < minSize.height {
+                w.setContentSize(NSSize(width: 1100, height: 700))
                 w.center()
             }
             w.setFrameAutosaveName("JotMainWindow")

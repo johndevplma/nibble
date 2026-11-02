@@ -56,3 +56,18 @@ import Testing
         #expect(f.store.searchNotes(" ").isEmpty)
     }
 }
+
+@MainActor @Suite struct NoteListingCacheTests {
+    @Test func externalEditWithNewDateIsPickedUp() {
+        let f = Fixture()
+        let u = f.write("A.md", "A\nold")
+        try! FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)], ofItemAtPath: u.path)
+        f.store.refresh(workspaceID: f.ws.id)
+        #expect(f.store.notes(in: .allNotes).first?.snippet == "old")
+        try! "A\nnew".write(to: u, atomically: true, encoding: .utf8)
+        try! FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_100)], ofItemAtPath: u.path)
+        f.store.refresh(workspaceID: f.ws.id)
+        #expect(f.store.notes(in: .allNotes).first?.snippet == "new")
+        #expect(f.store.searchNotes("new").count == 1)
+    }
+}

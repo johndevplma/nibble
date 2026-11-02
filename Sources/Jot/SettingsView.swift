@@ -1,27 +1,23 @@
 import AppKit
 import SwiftUI
 
-/// Settings has exactly one thing: the font used by every note (editor and popover).
+/// Interim Settings (font only); replaced by the redesigned pane.
 struct SettingsView: View {
-    @Bindable var fonts: FontSettings
+    let model: AppModel
 
     private var families: [String] {
-        [FontSettings.systemFamily] + NSFontManager.shared.availableFontFamilies.sorted()
+        [AppSettings.systemFamily] + NSFontManager.shared.availableFontFamilies.sorted()
     }
 
     var body: some View {
+        @Bindable var settings = model.settings
         Form {
-            Picker("Font", selection: $fonts.family) {
+            Picker("Font", selection: $settings.family) {
                 ForEach(families, id: \.self) { Text($0).tag($0) }
             }
-            HStack {
-                Stepper(value: $fonts.size, in: 9...36, step: 1) {
-                    Text("Size: \(Int(fonts.size)) pt")
-                }
+            Stepper(value: $settings.size, in: 9...36, step: 1) {
+                Text("Size: \(Int(settings.size)) pt")
             }
-            Text("The quick brown fox jumps over the lazy dog.")
-                .font(Font(fonts.font))
-                .foregroundStyle(.secondary)
         }
         .formStyle(.grouped)
         .frame(width: 420)
