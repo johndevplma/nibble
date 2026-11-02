@@ -200,3 +200,40 @@ extension NoteEditorController {
         #expect(c.string == "T\n- a\n- b")
     }
 }
+
+@MainActor @Suite struct CheckboxCursor {
+    func markerRange(_ c: NoteEditorController, _ line: String) -> NSRange {
+        NSRange(location: (c.string as NSString).range(of: line).location, length: 6)   // "- [ ] "
+    }
+
+    @Test func pointingHandOverCheckboxesOnly() {
+        let (c, _) = makeEditor("T\n- [ ] todo\n- [x] done\n- bullet")
+        c.layout.ensureLayout(for: c.textView.textContainer!)
+        for line in ["- [ ] todo", "- [x] done"] {
+            let r = c.checkboxHitRect(markerRange(c, line))
+            #expect(c.cursor(at: NSPoint(x: r.midX, y: r.midY), modifiers: []) == .pointingHand)
+        }
+        let text = c.checkboxHitRect(NSRange(location: (c.string as NSString).range(of: "todo").location, length: 4))
+        #expect(c.cursor(at: NSPoint(x: text.maxX - 4, y: text.midY), modifiers: []) == nil)        // text: I-beam
+        let bullet = c.checkboxHitRect(NSRange(location: (c.string as NSString).range(of: "- bullet").location, length: 2))
+        #expect(c.cursor(at: NSPoint(x: bullet.midX, y: bullet.midY), modifiers: []) == nil)        // bullets aren't buttons
+        #expect(c.checkboxHitRects().count == 2)
+    }
+
+    @Test func handAreaIsTheClickArea() {
+        let (c, _) = makeEditor("T\n- [ ] todo")
+        c.layout.ensureLayout(for: c.textView.textContainer!)
+        let r = c.checkboxHitRect(markerRange(c, "- [ ] todo"))
+        let inside = NSPoint(x: r.minX + 0.5, y: r.minY + 0.5), outside = NSPoint(x: r.minX - 0.5, y: r.midY)
+        #expect(c.cursor(at: inside, modifiers: []) == .pointingHand)
+        #expect(c.cursor(at: outside, modifiers: []) == nil)
+        #expect(c.handleClick(at: inside))
+        #expect(c.string == "T\n- [x] todo")
+    }
+
+    @Test func hiddenCheckboxesGetNoHand() {
+        let (c, _) = makeEditor("T\n## S\n- [ ] hidden\n## N", collapsed: [CollapsedLine(line: 1, text: "## S")])
+        c.layout.ensureLayout(for: c.textView.textContainer!)
+        #expect(c.checkboxHitRects().isEmpty)
+    }
+}
