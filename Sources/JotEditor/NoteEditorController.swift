@@ -400,13 +400,16 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
             isAutoFormatting = false
             restylePending()
         }
+        // Uncommitted IME text isn't synced or saved; the commit triggers another change.
+        guard !textView.hasMarkedText() else { return }
         document?.setText(storage.string, from: self)
         notifyCollapsedIfChanged()
         updateScrollPastEnd()
     }
 
     func restylePending() {
-        guard let p = pendingEdited else { return }
+        // Don't touch attributes while an input method is composing; restyle once it commits.
+        guard !textView.hasMarkedText(), let p = pendingEdited else { return }
         pendingEdited = nil
         let ns = storage.string as NSString
         // ±1 line: the previous line's foldability depends on this one; line 0 is the title.
