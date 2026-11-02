@@ -71,3 +71,14 @@ import Testing
         #expect(f.store.searchNotes("new").count == 1)
     }
 }
+
+@MainActor @Suite struct SearchSnippetLeadTests {
+    @Test func matchNearLineEndKeepsShortLeadIn() {
+        let f = Fixture()
+        _ = f.write("Essay.md", "Essay\nA quiet piece about keeping watch over the harbour lights.")
+        f.store.refresh(workspaceID: f.ws.id)
+        let s = f.store.searchNotes("harbour").first!
+        #expect(s.snippet.hasPrefix("…"))
+        #expect(s.snippetMatches.first!.location <= 13)   // "…" + 12 characters of lead-in
+    }
+}

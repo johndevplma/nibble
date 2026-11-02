@@ -83,7 +83,8 @@ public enum NoteListing {
             let line = plain(String(raw))
             guard let r = matches(of: query, in: line).first else { continue }
             let ns = line as NSString
-            let start = max(0, r.location - 40)
+            // Little lead-in so the match stays visible in a one-line row.
+            let start = max(0, r.location - 12)
             let safeStart = start == 0 ? 0 : ns.rangeOfComposedCharacterSequence(at: start).location
             let tail = ns.substring(from: safeStart)
             return (safeStart > 0 ? "…" : "") + String(tail.prefix(140))

@@ -184,7 +184,7 @@ enum FocusModeColumns {
         }
         let restore = dividers
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.25
+            ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.25
             ctx.allowsImplicitAnimation = true
             for (i, item) in items.enumerated() {
                 item.animator().isCollapsed = focus ? true : collapsedBefore.contains(i)
@@ -192,6 +192,8 @@ enum FocusModeColumns {
         } completionHandler: {
             if focus {
                 MainActor.assumeIsolated {
+                    // Only touched on the main queue (observer queue: .main).
+                    nonisolated(unsafe) let items = items
                     expandObserver = NotificationCenter.default.addObserver(
                         forName: NSSplitView.didResizeSubviewsNotification, object: svc.splitView, queue: .main) { _ in
                         MainActor.assumeIsolated {
