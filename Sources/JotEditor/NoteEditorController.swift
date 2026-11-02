@@ -495,7 +495,8 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
     /// link while ⌘ is held; nil = the text view's normal cursor (I-beam).
     func cursor(at point: NSPoint, modifiers: NSEvent.ModifierFlags) -> NSCursor? {
         if isOnCopyButton(point) || truncationFooter(at: point) != nil { return .pointingHand }
-        if checkboxHitRects().contains(where: { $0.contains(point) }) { return .pointingHand }
+        if checkboxHitRects().contains(where: { $0.contains(point) })
+            || visibleChevrons().contains(where: { $0.rect.contains(point) }) { return .pointingHand }
         if modifiers.contains(.command), link(atPoint: point) != nil { return .pointingHand }
         return nil
     }
@@ -567,16 +568,34 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
     /// Hit rects of the checkboxes on the visible lines (not hidden by a fold or truncation).
     func checkboxHitRects() -> [NSRect] { visibleCheckboxes().map(\.rect) }
 
-    /// The visible checkboxes: hit rect and marker start.
-    func visibleCheckboxes() -> [(rect: NSRect, marker: Int)] {
-        guard storage.length > 0, let container = textView.textContainer else { return [] }
+    /// The visible fold chevrons (headings and list items with children): hit rect (the drawn
+    /// chevron, 4 pt larger all round) and the character carrying `.jotFoldable`.
+    func visibleChevrons() -> [(rect: NSRect, at: Int)] {
+        guard storage.length > 0 else { return [] }
+        let origin = textView.textContainerOrigin
+        var out: [(NSRect, Int)] = []
+        storage.enumerateAttribute(.jotFoldable, in: visibleCharacterRange()) { v, r, _ in
+            guard v != nil, hiddenRun(at: r.location) == nil else { return }
+            out.append((layout.foldControlRect(atCharacter: r.location, origin: origin).insetBy(dx: -4, dy: -4), r.location))
+        }
+        return out
+    }
+
+    /// Characters on the visible lines.
+    func visibleCharacterRange() -> NSRange {
+        guard let container = textView.textContainer else { return NSRange(location: 0, length: 0) }
         let origin = textView.textContainerOrigin
         var visible = textView.visibleRect
         if visible.isEmpty { visible = textView.bounds }
         let gr = layout.glyphRange(forBoundingRect: visible.offsetBy(dx: -origin.x, dy: -origin.y), in: container)
-        let chars = layout.characterRange(forGlyphRange: gr, actualGlyphRange: nil)
+        return layout.characterRange(forGlyphRange: gr, actualGlyphRange: nil)
+    }
+
+    /// The visible checkboxes: hit rect and marker start.
+    func visibleCheckboxes() -> [(rect: NSRect, marker: Int)] {
+        guard storage.length > 0 else { return [] }
         var out: [(NSRect, Int)] = []
-        storage.enumerateAttribute(.jotMarker, in: chars) { v, r, _ in
+        storage.enumerateAttribute(.jotMarker, in: visibleCharacterRange()) { v, r, _ in
             guard let raw = v as? Int, let deco = MarkerDecoration(rawValue: raw), deco != .bullet,
                   hiddenRun(at: r.location) == nil else { return }
             out.append((checkboxHitRect(r), r.location))
@@ -762,9 +781,13 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         }
         // "Show N more lines" / "Show less" footer of a long block.
         if let b = truncationFooter(at: point) { toggleTruncation(b); return true }
-        // Checkbox: the same rect that shows the pointing hand.
+        // Checkbox / fold chevron: the same rects that show the pointing hand.
         if textView.isEditable, let box = visibleCheckboxes().first(where: { $0.rect.contains(point) }) {
             toggleCheckbox(lineAt: box.marker)
+            return true
+        }
+        if let chevron = visibleChevrons().first(where: { $0.rect.contains(point) }) {
+            toggleCollapse(lineAt: TextLines.lineRange(in: storage.string as NSString, at: chevron.at))
             return true
         }
         let origin = textView.textContainerOrigin
@@ -778,20 +801,6 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         if isOnCopyButton(point), let t = copyTarget(atPoint: point) { copyBlock(t); return true }
         let line = TextLines.lineRange(in: ns, at: min(ci, ns.length))
         guard CodeBlocks.role(at: line.range.location, in: ns) == nil else { return false }  // code is literal
-        let parsed = MarkdownParser.parse(ns.substring(with: line.range) as NSString)
-        // Heading chevron (on the line's first character).
-        if parsed.isHeading, storage.attribute(.jotFoldable, at: line.range.location, effectiveRange: nil) != nil {
-            let r = layout.foldControlRect(atCharacter: line.range.location, origin: origin).insetBy(dx: -4, dy: -4)
-            if r.contains(point) { toggleCollapse(lineAt: line); return true }
-        }
-        guard let m = parsed.marker else { return false }
-        let markerStart = line.range.location + m.range.location
-
-        // Disclosure triangle.
-        if storage.attribute(.jotFoldable, at: markerStart, effectiveRange: nil) != nil {
-            let r = layout.foldControlRect(atCharacter: markerStart, origin: origin).insetBy(dx: -4, dy: -4)
-            if r.contains(point) { toggleCollapse(lineAt: line); return true }
-        }
         return false
     }
 
@@ -1134,7 +1143,7 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
 
     func addControlCursorRects() {
         let origin = textView.textContainerOrigin
-        for r in checkboxHitRects() { textView.addCursorRect(r, cursor: .pointingHand) }
+        for r in checkboxHitRects() + visibleChevrons().map(\.rect) { textView.addCursorRect(r, cursor: .pointingHand) }
         for b in styler.longBlocks(storage) {
             let line = styler.isTruncated(storage, b) ? b.visibleLast : b.last
             textView.addCursorRect(layout.truncationFooterRect(forLineAt: line.range.location, origin: origin), cursor: .pointingHand)
