@@ -1,2 +1,0 @@
-import JotEditor
-print("Jot")
