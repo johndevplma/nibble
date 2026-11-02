@@ -4,6 +4,15 @@ import AppKit
 /// fully folded lines get zero-height fragments. Bullets, checkboxes and disclosure
 /// triangles are drawn over the (transparent) marker characters.
 final class JotLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
+    /// Colors for drawn decorations. Dynamic colors resolve against the drawing appearance.
+    var colors: EditorColors = .system
+    /// Check animations in flight: marker start character index → start time (CACurrentMediaTime).
+    var checkAnimations: [Int: CFTimeInterval] = [:]
+    static let checkAnimationDuration: CFTimeInterval = 0.18
+    /// Tests can force Increase Contrast; nil = follow the system setting.
+    var increaseContrastOverride: Bool?
+    var increaseContrast: Bool { increaseContrastOverride ?? NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast }
+
     override init() {
         super.init()
         delegate = self
@@ -59,15 +68,19 @@ final class JotLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
         guard let storage = textStorage, let container = textContainers.first else { return }
         let charRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
-        storage.enumerateAttribute(.jotMarker, in: charRange) { value, range, _ in
+        let ns = storage.string as NSString
+        storage.enumerateAttribute(.jotMarker, in: charRange) { value, clipped, _ in
             guard let raw = value as? Int, let deco = MarkerDecoration(rawValue: raw) else { return }
-            if storage.attribute(.jotFolded, at: range.location, effectiveRange: nil) != nil { return }
+            if storage.attribute(.jotFolded, at: clipped.location, effectiveRange: nil) != nil { return }
+            // Whole marker run (the drawn range may start mid-marker).
+            var range = clipped
+            _ = storage.attribute(.jotMarker, at: clipped.location, longestEffectiveRange: &range, in: ns.paragraphRange(for: clipped))
             let g = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
             var rect = boundingRect(forGlyphRange: g, in: container)
             rect.origin.x += origin.x; rect.origin.y += origin.y
             let font = (storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont) ?? .systemFont(ofSize: 14)
             let baseline = origin.y + baselineY(forGlyphAt: g.location)
-            draw(deco, in: rect, font: font, baseline: baseline)
+            draw(deco, in: rect, font: font, baseline: baseline, progress: checkProgress(at: range.location))
         }
         storage.enumerateAttribute(.jotFoldable, in: charRange) { value, range, _ in
             guard let n = value as? NSNumber else { return }
@@ -75,6 +88,12 @@ final class JotLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
             let rect = foldControlRect(atCharacter: range.location, origin: origin)
             drawDisclosure(collapsed: n.boolValue, in: rect)
         }
+    }
+
+    /// 0...1 while a check animation runs for the marker at `location`, else 1.
+    func checkProgress(at location: Int) -> CGFloat {
+        guard let start = checkAnimations[location] else { return 1 }
+        return CGFloat(min(1, max(0, (CACurrentMediaTime() - start) / Self.checkAnimationDuration)))
     }
 
     /// Baseline of the glyph's line in container coordinates.
@@ -93,45 +112,84 @@ final class JotLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         return NSRect(x: origin.x + x - size - 4, y: origin.y + midY - size / 2, width: size, height: size)
     }
 
-    func draw(_ deco: MarkerDecoration, in rect: NSRect, font: NSFont, baseline: CGFloat) {
-        let midY = baseline - font.xHeight / 2
+    /// Box rect of a checkbox drawn for a marker whose glyphs start at `rect.minX`.
+    static func checkboxRect(markerRect rect: NSRect, font: NSFont, baseline: CGFloat) -> NSRect {
+        let side = (font.capHeight * 1.38).rounded()
+        let midY = baseline - font.capHeight / 2
+        return NSRect(x: rect.minX + 1, y: (midY - side / 2).rounded(), width: side, height: side)
+    }
+
+    func draw(_ deco: MarkerDecoration, in rect: NSRect, font: NSFont, baseline: CGFloat, progress: CGFloat = 1) {
         switch deco {
         case .bullet:
-            let d = max(4, font.pointSize * 0.36)
-            let r = NSRect(x: rect.minX + font.pointSize * 0.25, y: midY - d / 2, width: d, height: d)
-            NSColor.labelColor.withAlphaComponent(0.75).setFill()
+            let d = max(3.5, (font.pointSize * 0.3).rounded(.toNearestOrEven))
+            let midY = baseline - font.xHeight / 2
+            let r = NSRect(x: rect.minX + font.pointSize * 0.3, y: midY - d / 2, width: d, height: d)
+            (increaseContrast ? colors.ink : colors.bulletInk).setFill()
             NSBezierPath(ovalIn: r).fill()
-        case .unchecked, .checked:
-            let side = (font.capHeight * 1.35).rounded()
-            let r = NSRect(x: rect.minX + 1, y: (midY - side / 2).rounded(), width: side, height: side)
-            let path = NSBezierPath(roundedRect: r, xRadius: side * 0.25, yRadius: side * 0.25)
-            if deco == .checked {
-                NSColor.controlAccentColor.setFill(); path.fill()
-                let check = NSBezierPath()
-                check.lineWidth = max(1.5, side * 0.13)
-                check.lineCapStyle = .round; check.lineJoinStyle = .round
-                // Flipped coordinates: y grows downward.
-                check.move(to: NSPoint(x: r.minX + side * 0.25, y: r.minY + side * 0.52))
-                check.line(to: NSPoint(x: r.minX + side * 0.43, y: r.minY + side * 0.70))
-                check.line(to: NSPoint(x: r.minX + side * 0.76, y: r.minY + side * 0.32))
-                NSColor.white.setStroke(); check.stroke()
-            } else {
-                path.lineWidth = 1.2
-                NSColor.secondaryLabelColor.setStroke(); path.stroke()
+        case .unchecked:
+            let r = Self.checkboxRect(markerRect: rect, font: font, baseline: baseline)
+            let lw: CGFloat = increaseContrast ? 1.5 : 1
+            let box = r.insetBy(dx: lw / 2, dy: lw / 2)
+            let path = NSBezierPath(roundedRect: box, xRadius: r.width * 0.26, yRadius: r.width * 0.26)
+            path.lineWidth = lw
+            (increaseContrast ? colors.ink : colors.secondaryInk).setStroke(); path.stroke()
+        case .checked:
+            let full = Self.checkboxRect(markerRect: rect, font: font, baseline: baseline)
+            // Animation: the fill grows in (ease-out) and the check draws itself in after it.
+            let fillT = Self.easeOut(min(1, progress / 0.6))
+            let scale = 0.72 + 0.28 * fillT
+            let r = NSRect(x: full.midX - full.width * scale / 2, y: full.midY - full.height * scale / 2,
+                           width: full.width * scale, height: full.height * scale)
+            let path = NSBezierPath(roundedRect: r, xRadius: r.width * 0.26, yRadius: r.width * 0.26)
+            (fillT >= 1 ? colors.accent : EditorColors.alpha(colors.accent, 0.35 + 0.65 * fillT)).setFill(); path.fill()
+            if increaseContrast {
+                path.lineWidth = 1; EditorColors.alpha(colors.ink, 0.5).setStroke(); path.stroke()
             }
+            let checkT = Self.easeOut(max(0, (progress - 0.3) / 0.7))
+            guard checkT > 0 else { return }
+            let side = full.width
+            // Flipped coordinates: y grows downward.
+            let pts = [NSPoint(x: full.minX + side * 0.26, y: full.minY + side * 0.52),
+                       NSPoint(x: full.minX + side * 0.43, y: full.minY + side * 0.69),
+                       NSPoint(x: full.minX + side * 0.75, y: full.minY + side * 0.33)]
+            let check = Self.partialPolyline(pts, fraction: checkT)
+            check.lineWidth = max(1.5, side * 0.14)
+            check.lineCapStyle = .round; check.lineJoinStyle = .round
+            colors.onAccent.setStroke(); check.stroke()
         }
     }
 
+    static func easeOut(_ t: CGFloat) -> CGFloat { 1 - pow(1 - t, 3) }
+
+    /// The first `fraction` (by length) of a polyline.
+    static func partialPolyline(_ pts: [NSPoint], fraction: CGFloat) -> NSBezierPath {
+        let p = NSBezierPath()
+        p.move(to: pts[0])
+        let segs = zip(pts, pts.dropFirst()).map { hypot($1.x - $0.x, $1.y - $0.y) }
+        var left = segs.reduce(0, +) * fraction
+        for (i, len) in segs.enumerated() {
+            let a = pts[i], b = pts[i + 1]
+            if left >= len { p.line(to: b); left -= len; continue }
+            let t = len > 0 ? left / len : 0
+            p.line(to: NSPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+            break
+        }
+        return p
+    }
+
+    /// Refined chevron: › when collapsed, ⌄ when expanded.
     func drawDisclosure(collapsed: Bool, in rect: NSRect) {
         let p = NSBezierPath()
         let c = NSPoint(x: rect.midX, y: rect.midY)
-        let s = rect.width * 0.28
-        if collapsed {  // ▶
-            p.move(to: NSPoint(x: c.x - s * 0.6, y: c.y - s)); p.line(to: NSPoint(x: c.x + s * 0.8, y: c.y)); p.line(to: NSPoint(x: c.x - s * 0.6, y: c.y + s))
-        } else {        // ▼
-            p.move(to: NSPoint(x: c.x - s, y: c.y - s * 0.6)); p.line(to: NSPoint(x: c.x + s, y: c.y - s * 0.6)); p.line(to: NSPoint(x: c.x, y: c.y + s * 0.8))
+        let s = rect.width * 0.22
+        if collapsed {
+            p.move(to: NSPoint(x: c.x - s * 0.5, y: c.y - s)); p.line(to: NSPoint(x: c.x + s * 0.5, y: c.y)); p.line(to: NSPoint(x: c.x - s * 0.5, y: c.y + s))
+        } else {
+            p.move(to: NSPoint(x: c.x - s, y: c.y - s * 0.5)); p.line(to: NSPoint(x: c.x, y: c.y + s * 0.5)); p.line(to: NSPoint(x: c.x + s, y: c.y - s * 0.5))
         }
-        p.close()
-        NSColor.tertiaryLabelColor.setFill(); p.fill()
+        p.lineWidth = increaseContrast ? 2 : 1.5
+        p.lineCapStyle = .round; p.lineJoinStyle = .round
+        (increaseContrast ? colors.secondaryInk : colors.tertiaryInk).setStroke(); p.stroke()
     }
 }

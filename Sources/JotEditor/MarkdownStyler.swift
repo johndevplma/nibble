@@ -43,38 +43,61 @@ public final class MarkdownStyler {
         }
     }
 
-    func paragraphStyle(headIndent: CGFloat) -> NSParagraphStyle {
+    func paragraphStyle(headIndent: CGFloat, role: LineRole = .body) -> NSParagraphStyle {
         let p = NSMutableParagraphStyle()
-        p.lineHeightMultiple = theme.lineHeightMultiple
+        p.lineHeightMultiple = theme.lineHeightMultiple(for: role)
         p.headIndent = headIndent
-        p.paragraphSpacing = 2
+        p.paragraphSpacing = theme.paragraphSpacing(for: role)
+        p.paragraphSpacingBefore = theme.paragraphSpacingBefore(for: role)
         return p
+    }
+
+    /// Title rule: line 0 is always the title, styled once at title size whatever it is.
+    /// - `# T` / `## T` on line 0: the marker hides like any heading marker, but the line gets
+    ///   title styling only (no heading size stacked on top).
+    /// - A list item on line 0 (`- [ ] milk`): the text gets title styling and the marker keeps
+    ///   behaving as a marker (drawn at the title size, clickable, Return continues the list).
+    ///   The first line is the note's name on disk either way, so it always reads as the title.
+    /// Other lines: `# ` → heading 1, `## ` → heading 2, everything else body.
+    static func role(_ parsed: ParsedLine, lineStart: Int) -> LineRole {
+        if lineStart == 0 { return .title }
+        switch parsed.heading?.level {
+        case 1: return .heading1
+        case 2: return .heading2
+        default: return .body
+        }
     }
 
     func styleLine(_ storage: NSTextStorage, ns: NSString, info: LineInfo, selection: NSRange?) {
         let lineStart = info.range.location
         let lineNS = ns.substring(with: info.range) as NSString
         let parsed = MarkdownParser.parse(lineNS)
-        let isTitle = lineStart == 0
+        let role = Self.role(parsed, lineStart: lineStart)
+        let colors = theme.colors
         let wasCollapsed = info.enclosingRange.length > 0 && storage.attribute(.jotCollapsed, at: info.enclosingRange.location, effectiveRange: nil) != nil
 
-        let baseFont = isTitle ? theme.boldFont : theme.font
+        let baseFont = theme.font(for: role)
         var checked = false
         if let m = parsed.marker, case .checkbox(let c) = m.kind { checked = c }
-        let textColor: NSColor = checked ? .secondaryLabelColor : .labelColor
+        let textColor: NSColor = checked ? colors.secondaryInk : colors.ink
+        let markerWidth = (theme.markerWidth * baseFont.pointSize / theme.font.pointSize).rounded()
 
         // Indent width: each leading space is kerned so 2 spaces == one indent step.
         let spaceW = theme.width(" ", baseFont)
         let spaceKern = theme.indentStep / 2 - spaceW
         var headIndent = CGFloat(parsed.indentLength) * theme.indentStep / 2
-        if parsed.marker != nil { headIndent += markerVisualWidth(parsed, lineNS: lineNS, font: baseFont) }
+        if parsed.marker != nil { headIndent += markerVisualWidth(parsed, lineNS: lineNS, font: baseFont, markerWidth: markerWidth) }
 
-        let para = paragraphStyle(headIndent: headIndent)
+        let para = paragraphStyle(headIndent: headIndent, role: role)
         storage.setAttributes([.font: baseFont, .foregroundColor: textColor, .paragraphStyle: para], range: info.enclosingRange)
         if wasCollapsed { storage.addAttribute(.jotCollapsed, value: true, range: info.enclosingRange) }
 
         if parsed.indentLength > 0 {
             storage.addAttribute(.kern, value: spaceKern, range: NSRange(location: lineStart, length: parsed.indentLength))
+        }
+        if let h = parsed.heading {
+            // Visible only while revealed (hidden glyphs otherwise, see applyHidden).
+            storage.addAttribute(.foregroundColor, value: colors.secondaryInk, range: NSRange(location: lineStart + h.range.location, length: h.range.length))
         }
         if let m = parsed.marker {
             let mr = NSRange(location: lineStart + m.range.location, length: m.range.length)
@@ -86,13 +109,13 @@ public final class MarkdownStyler {
                 storage.addAttribute(.jotMarker, value: deco.rawValue, range: mr)
                 // Squeeze/stretch the marker characters to a fixed visual width.
                 let natural = theme.width(lineNS.substring(with: m.range), baseFont)
-                let kern = (theme.markerWidth - natural) / CGFloat(m.range.length)
+                let kern = (markerWidth - natural) / CGFloat(m.range.length)
                 storage.addAttribute(.kern, value: kern, range: mr)
             case .numbered:
-                storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: mr)
+                storage.addAttribute(.foregroundColor, value: colors.secondaryInk, range: mr)
                 let natural = theme.width(lineNS.substring(with: m.range), baseFont)
-                if natural < theme.markerWidth {
-                    storage.addAttribute(.kern, value: theme.markerWidth - natural, range: NSRange(location: NSMaxRange(mr) - 1, length: 1))
+                if natural < markerWidth {
+                    storage.addAttribute(.kern, value: markerWidth - natural, range: NSRange(location: NSMaxRange(mr) - 1, length: 1))
                 }
             }
         }
@@ -108,7 +131,8 @@ public final class MarkdownStyler {
             }
         }
 
-        // Inline spans.
+        // Inline spans, on top of the line's base font (so bold in a heading is heavier than the heading).
+        let baseWeight = EditorTheme.weight(of: baseFont)
         for s in parsed.spans {
             let content = NSRange(location: lineStart + s.contentRange.location, length: s.contentRange.length)
             switch s.style {
@@ -116,9 +140,9 @@ public final class MarkdownStyler {
                 storage.enumerateAttributes(in: content) { attrs, r, _ in
                     let f = (attrs[.font] as? NSFont) ?? baseFont
                     let traits = NSFontManager.shared.traits(of: f)
-                    let bold = s.style == .bold || traits.contains(.boldFontMask) || isTitle
+                    let bold = s.style == .bold || EditorTheme.weight(of: f) > baseWeight + 0.05
                     let italic = s.style == .italic || traits.contains(.italicFontMask) || attrs[.obliqueness] != nil
-                    let styled = theme.font(bold: bold, italic: italic)
+                    let styled = theme.font(base: baseFont, bold: bold, italic: italic)
                     storage.addAttribute(.font, value: styled.font, range: r)
                     if styled.needsOblique { storage.addAttribute(.obliqueness, value: 0.2, range: r) }
                 }
@@ -126,19 +150,19 @@ public final class MarkdownStyler {
                 storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: content)
             }
             for d in [s.openRange, s.closeRange] {
-                storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: NSRange(location: lineStart + d.location, length: d.length))
+                storage.addAttribute(.foregroundColor, value: colors.secondaryInk, range: NSRange(location: lineStart + d.location, length: d.length))
             }
         }
         applyHidden(storage, parsed: parsed, lineStart: lineStart, selection: selection)
     }
 
-    func markerVisualWidth(_ p: ParsedLine, lineNS: NSString, font: NSFont) -> CGFloat {
+    func markerVisualWidth(_ p: ParsedLine, lineNS: NSString, font: NSFont, markerWidth: CGFloat) -> CGFloat {
         guard let m = p.marker else { return 0 }
-        if case .numbered = m.kind { return max(theme.markerWidth, theme.width(lineNS.substring(with: m.range), font)) }
-        return theme.markerWidth
+        if case .numbered = m.kind { return max(markerWidth, theme.width(lineNS.substring(with: m.range), font)) }
+        return markerWidth
     }
 
-    // MARK: Inline marker hiding
+    // MARK: Inline / heading marker hiding
 
     func applyHidden(_ storage: NSTextStorage, parsed: ParsedLine, lineStart: Int, selection: NSRange?) {
         storage.removeAttribute(.jotHidden, range: NSRange(location: lineStart, length: parsed.length))
@@ -158,7 +182,7 @@ public final class MarkdownStyler {
         repeat {
             let info = TextLines.lineRange(in: ns, at: loc)
             let parsed = MarkdownParser.parse(ns.substring(with: info.range) as NSString)
-            if !parsed.spans.isEmpty {
+            if !parsed.spans.isEmpty || parsed.heading != nil {
                 let want = InlineReveal.hiddenMarkerRanges(parsed, lineStart: info.range.location, selection: selection)
                 var have: [NSRange] = []
                 storage.enumerateAttribute(.jotHidden, in: info.range) { v, r, _ in if v != nil { have.append(r) } }
