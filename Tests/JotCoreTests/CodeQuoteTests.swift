@@ -80,7 +80,8 @@ private func roles(_ text: String) -> [CodeLineRole?] {
     }
     @Test func markerRevealRule() {
         let p = MarkdownParser.parse("> abc")
-        #expect(InlineReveal.hiddenMarkerRanges(p, lineStart: 10, selection: NSRange(location: 15, length: 0)) == [NSRange(location: 10, length: 2)])
+        #expect(InlineReveal.hiddenMarkerRanges(p, lineStart: 10, selection: NSRange(location: 20, length: 0)) == [NSRange(location: 10, length: 2)])
+        #expect(InlineReveal.hiddenMarkerRanges(p, lineStart: 10, selection: NSRange(location: 15, length: 0)).isEmpty)   // end of the quote line
         #expect(InlineReveal.hiddenMarkerRanges(p, lineStart: 10, selection: NSRange(location: 12, length: 0)).isEmpty)
         #expect(InlineReveal.hiddenMarkerRanges(p, lineStart: 10, selection: NSRange(location: 10, length: 0)).isEmpty)
     }
