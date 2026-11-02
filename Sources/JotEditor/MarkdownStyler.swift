@@ -79,7 +79,7 @@ public final class MarkdownStyler {
         let blocks = CodeBlocks.find(in: ns)
         let at = min(max(0, NSMaxRange(range) - 1), ns.length)
         guard let block = blocks.last(where: { $0.open.location <= at && NSMaxRange($0.range) > at }),
-              SyntaxHighlight.language(for: block.language(in: ns)) != nil else { return }
+              SyntaxHighlight.language(for: block, in: ns) != nil else { return }
         let end = min(block.close?.location ?? ns.length, ns.length)
         var loc = NSMaxRange(range)
         var changed: NSRange?
@@ -159,7 +159,7 @@ public final class MarkdownStyler {
         // Highlighting: attributes only, from the block's tokens (state carried from the block start).
         guard role == .content, info.enclosingRange.length > 0,
               let block = blocks.last(where: { $0.open.location <= info.range.location }),
-              SyntaxHighlight.language(for: block.language(in: ns)) != nil else { return }
+              SyntaxHighlight.language(for: block, in: ns) != nil else { return }
         // Includes the line break when a token crosses it (see refreshSyntax).
         for t in tokens(for: block, ns: ns, in: info.enclosingRange) {
             storage.addAttributes([.foregroundColor: EditorColors.syntax(t.kind), .jotSyntax: t.kind.rawValue], range: t.range)

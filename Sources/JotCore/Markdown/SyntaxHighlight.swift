@@ -96,6 +96,14 @@ public enum SyntaxHighlight {
         return aliases[info.lowercased()]
     }
 
+    /// The language a block is highlighted as: its fence's info word, or for an unlabeled fence
+    /// a conservative guess from its content (`LanguageDetect`).
+    public static func language(for block: CodeBlock, in ns: NSString) -> CodeLanguage? {
+        if let info = block.language(in: ns), !info.isEmpty { return language(for: info) }
+        guard let content = contentRange(of: block, in: ns) else { return nil }
+        return LanguageDetect.detect(ns.substring(with: content)).flatMap { aliases[$0] }
+    }
+
     // MARK: Tokenizing
 
     /// Content range of a block (between the fences, without the line break before the closing fence).
@@ -137,7 +145,7 @@ public final class SyntaxLexer {
     public private(set) var tokens: [CodeToken] = []
 
     public convenience init?(_ ns: NSString, block: CodeBlock) {
-        guard let lang = SyntaxHighlight.language(for: block.language(in: ns)) else { return nil }
+        guard let lang = SyntaxHighlight.language(for: block, in: ns) else { return nil }
         self.init(ns, range: SyntaxHighlight.contentRange(of: block, in: ns) ?? NSRange(location: block.open.location, length: 0), language: lang)
     }
 
