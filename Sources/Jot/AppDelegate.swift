@@ -8,6 +8,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var mainWindow: NSWindow?
     private var statusController: StatusItemController?
     private var keyMonitor: Any?
+    /// The main window closed while Jot was the active app: go menu-bar only once it isn't.
+    private var accessoryPending = false
 
     override init() {
         // JOT_DEFAULTS_SUITE lets test runs use a throwaway preferences domain.
@@ -60,6 +62,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         model.store.flushAll()
     }
 
+    func applicationDidResignActive(_ notification: Notification) {
+        guard accessoryPending else { return }
+        accessoryPending = false
+        if mainWindow?.isVisible != true { NSApp.setActivationPolicy(.accessory) }
+    }
+
     // MARK: Main window + activation policy (Dock icon only while it is open)
 
     func showMainWindow() {
@@ -91,6 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             mainWindow = w
         }
         statusController?.closePopover()
+        accessoryPending = false
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
         mainWindow?.makeKeyAndOrderFront(nil)
@@ -99,8 +108,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         guard (notification.object as? NSWindow) === mainWindow else { return }
         if let d = model.selectedDocument { model.store.flush(d) }
-        // Menu-bar only once the main window is gone.
-        DispatchQueue.main.async { NSApp.setActivationPolicy(.accessory) }
+        // Menu-bar only once the main window is gone. Not while Jot is the active app: macOS then
+        // pulls the menu bar away and slides it back in (like a full-screen transition) while it
+        // hands it to the next app. Once another app is active the switch is invisible, so wait
+        // for that (applicationDidResignActive); until then the Dock icon and menus stay.
+        DispatchQueue.main.async { [self] in
+            guard mainWindow?.isVisible != true else { return }
+            if NSApp.isActive { accessoryPending = true } else { NSApp.setActivationPolicy(.accessory) }
+        }
     }
 
     // MARK: ⌘1–⌘9 workspace switching (main window and popover)
