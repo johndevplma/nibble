@@ -247,4 +247,37 @@ private func quote(_ n: Int) -> String { "T\n" + (1...n).map { "> q\($0)" }.join
         #expect(pop.string == main.string)
         #expect(pop.truncated().isEmpty)                     // your choice is kept
     }
+
+    /// Gap between a code panel's bottom and the top of the line after the block.
+    func gapBelowPanel(_ text: String) -> CGFloat {
+        let (c, _) = makeEditor(text)
+        c.caret(c.off("after"))
+        let tc = c.textView.textContainer!
+        c.layout.ensureLayout(for: tc)
+        let o = c.textView.textContainerOrigin
+        var full = NSRange()
+        _ = c.storage.attribute(.jotCode, at: c.off("```"), longestEffectiveRange: &full, in: NSRange(location: 0, length: c.storage.length))
+        let panel = c.layout.codePanelRect(full, origin: o)
+        let g = c.layout.glyphRange(forCharacterRange: NSRange(location: c.off("after"), length: 5), actualCharacterRange: nil)
+        return c.layout.boundingRect(forGlyphRange: g, in: tc).minY + o.y - panel.maxY
+    }
+
+    @Test func truncatedBlockKeepsTheGapBelowIt() {
+        let short = gapBelowPanel(code(3))
+        #expect(short > 0)
+        #expect(abs(gapBelowPanel(code(9)) - short) < 0.5, "truncated \(gapBelowPanel(code(9))) vs short \(short)")
+        let (q, _) = makeEditor(quote(9))
+        #expect(q.truncated() == ["> q7\n> q8\n> q9\n"])
+    }
+
+    @Test func closedBlockEndingNoteDoesNotCoverTheNextEmptyLine() {
+        for (text, covers) in [("T\n```\na\n```\n", false), ("T\n```\na\nb\n", true)] {   // closed / unclosed
+            let (c, _) = makeEditor(text)
+            c.caret(c.string.utf16.count)
+            c.layout.ensureLayout(for: c.textView.textContainer!)
+            let panel = c.layout.codePanelRect(NSRange(location: 2, length: c.storage.length - 2), origin: c.textView.textContainerOrigin)
+            let empty = c.layout.extraLineFragmentRect.offsetBy(dx: 0, dy: c.textView.textContainerOrigin.y)
+            #expect((panel.maxY > empty.midY) == covers, "\(text.debugDescription): panel \(panel) empty line \(empty)")
+        }
+    }
 }

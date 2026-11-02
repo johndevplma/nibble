@@ -44,10 +44,15 @@ public final class MarkdownStyler {
     }
 
     /// Marks a freshly styled line as a long block's footer line: the attribute plus room below it.
+    /// On a code block's content line (the last visible line of a truncated block) the line also
+    /// takes the closing fence's spacing, so the panel keeps its bottom padding and gap below.
     func addFooter(_ storage: NSTextStorage, _ range: NSRange, value: Any) {
         storage.addAttribute(.jotTruncFooter, value: value, range: range)
+        let code = range.length > 0 && storage.attribute(.jotCode, at: range.location, effectiveRange: nil) != nil
+        let blockEnd = EditorTheme.codeSpacingAround + EditorTheme.codePanelBottomPadding
         storage.enumerateAttribute(.paragraphStyle, in: range) { v, r, _ in
             let p = ((v as? NSParagraphStyle) ?? .default).mutableCopy() as! NSMutableParagraphStyle
+            if code { p.paragraphSpacing = max(p.paragraphSpacing, blockEnd) }
             p.paragraphSpacing += EditorTheme.truncFooterHeight
             storage.addAttribute(.paragraphStyle, value: p, range: r)
         }

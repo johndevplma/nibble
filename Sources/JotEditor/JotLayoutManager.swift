@@ -242,11 +242,20 @@ final class JotLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
             after = max(0, after - EditorTheme.truncFooterHeight)
         }
         var maxY = last.maxY - after
-        // An unclosed block ending in a newline also covers the empty last line.
-        if !truncated, NSMaxRange(range) == storage.length, storage.string.hasSuffix("\n"), extraLineFragmentRect.height > 0 {
+        // An unclosed code block ending in a newline also covers the empty last line (it is
+        // still code). A closed block or a quote doesn't: that line is outside it.
+        if !truncated, NSMaxRange(range) == storage.length, storage.string.hasSuffix("\n"), extraLineFragmentRect.height > 0,
+           isUnclosedCodeBlock(range) {
             maxY = max(maxY, extraLineFragmentRect.maxY)
         }
         return (origin.y + first.minY + before, origin.y + maxY)
+    }
+
+    /// Whether `range` is a fenced code block without a closing fence (it runs to the end).
+    func isUnclosedCodeBlock(_ range: NSRange) -> Bool {
+        guard let storage = textStorage, range.length > 0, storage.attribute(.jotCode, at: range.location, effectiveRange: nil) != nil else { return false }
+        let ns = storage.string as NSString
+        return CodeBlocks.find(in: ns).first { $0.range.location == range.location }.map { $0.close == nil } ?? false
     }
 
     func codePanelRect(_ range: NSRange, origin: NSPoint) -> NSRect {
