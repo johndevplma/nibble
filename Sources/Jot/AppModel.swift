@@ -2,24 +2,43 @@ import AppKit
 import JotCore
 import JotEditor
 import Observation
+import SwiftUI
 
 /// App-wide state shared by the main window and the popover. Everything goes through `store`.
 @MainActor @Observable
 final class AppModel {
     let store: NoteStore
-    let fonts: FontSettings
+    let settings: AppSettings
 
     /// Note open in the main window (identity survives renames; `url` updates).
     var selectedDocument: NoteDocument?
     var showingTrash = false
     var searchText = ""
 
+    // MARK: Main window
+    /// What the note list shows (sidebar selection when `showingTrash` is false).
+    var listScope: NoteScope = .allNotes
+    /// Sidebar and note list hidden; only the editor.
+    var focusMode = false
+    /// Main-window actions (shared with the menu commands).
+    let mainActions = MainActions()
+
     /// Set by the app delegate; opens/focuses the main window.
     @ObservationIgnored var showMainWindow: () -> Void = {}
 
-    init(store: NoteStore, fonts: FontSettings) {
+    init(store: NoteStore, settings: AppSettings) {
         self.store = store
-        self.fonts = fonts
+        self.settings = settings
+    }
+
+    /// The current workspace's accent; recolors window and popover when the workspace changes.
+    var accent: WorkspaceAccent { store.currentWorkspace?.resolvedAccent ?? .ember }
+    var accentColor: Color { accent.color }
+
+    /// Editor theme for the main window (readable measure) or the popover (full width).
+    func editorTheme(compact: Bool) -> EditorTheme {
+        EditorTheme(font: settings.font, colors: Brand.editorColors(accent: accent),
+                    maxTextWidth: compact ? 0 : CGFloat(settings.editorWidth))
     }
 
     /// Opens a note in the main window editor.
@@ -34,12 +53,14 @@ final class AppModel {
     }
 }
 
-/// Settings holds exactly one thing: the editor font (family + size).
+/// Settings: editor font (family + size), editor width and the global theme. Everything applies live.
 @MainActor @Observable
-final class FontSettings {
+final class AppSettings {
     private let defaults: UserDefaults
-    var family: String { didSet { save() } }
-    var size: Double { didSet { save() } }
+    var family: String { didSet { defaults.set(family, forKey: "fontFamily") } }
+    var size: Double { didSet { defaults.set(size, forKey: "fontSize") } }
+    var editorWidth: Double { didSet { defaults.set(editorWidth, forKey: EditorWidth.defaultsKey) } }
+    var theme: ThemePreference { didSet { theme.save(to: defaults); applyTheme() } }
 
     static let systemFamily = "System"
 
@@ -47,13 +68,13 @@ final class FontSettings {
         self.defaults = defaults
         family = defaults.string(forKey: "fontFamily") ?? Self.systemFamily
         let s = defaults.double(forKey: "fontSize")
-        size = s > 0 ? s : 14
+        size = s > 0 ? s : 15
+        editorWidth = EditorWidth.load(from: defaults)
+        theme = ThemePreference.load(from: defaults)
     }
 
-    private func save() {
-        defaults.set(family, forKey: "fontFamily")
-        defaults.set(size, forKey: "fontSize")
-    }
+    /// App-wide: the main window, popover and Settings all inherit NSApp.appearance.
+    func applyTheme() { NSApp.appearance = theme.appearance }
 
     var font: NSFont {
         let sz = CGFloat(min(max(size, 9), 36))
@@ -62,6 +83,4 @@ final class FontSettings {
         }
         return .systemFont(ofSize: sz)
     }
-
-    var theme: EditorTheme { EditorTheme(font: font) }
 }

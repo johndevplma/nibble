@@ -163,6 +163,16 @@ public final class NoteStore {
     /// In-memory text of an open note (may be ahead of the file).
     func openDocumentText(_ url: URL) -> String? { documents[url.path]?.text }
 
+    /// File text for list snippets and search, re-read only when the modification date changes.
+    @ObservationIgnored private var fileTextCache: [String: (modified: Date, text: String)] = [:]
+
+    func cachedFileText(_ url: URL, modified: Date) -> String {
+        if let c = fileTextCache[url.path], c.modified == modified { return c.text }
+        let t = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        fileTextCache[url.path] = (modified, t)
+        return t
+    }
+
     func scheduleSaveAndRename(_ doc: NoteDocument) {
         saveTasks[doc.id]?.cancel()
         saveTasks[doc.id] = Task { @MainActor [weak self, weak doc, saveDelay] in

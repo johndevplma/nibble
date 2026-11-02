@@ -8,12 +8,14 @@ struct JotApp: App {
 
     var body: some Scene {
         Settings {
-            SettingsView(fonts: delegate.model.fonts)
+            SettingsView(model: delegate.model)
         }
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Open Main Window") { delegate.showMainWindow() }
-                    .keyboardShortcut("0", modifiers: [.command])
+                MainWindowFileCommands(model: delegate.model, showMainWindow: delegate.showMainWindow)
+            }
+            CommandGroup(after: .sidebar) {
+                FocusModeCommand(model: delegate.model, showMainWindow: delegate.showMainWindow)
             }
             // No underline / rich-text font menu: only the three inline styles.
             CommandGroup(replacing: .textFormatting) {
@@ -25,6 +27,40 @@ struct JotApp: App {
                     .keyboardShortcut("x", modifiers: [.command, .shift])
             }
         }
+    }
+}
+
+/// File menu: New Note, New Folder, Open Main Window. (Views, so they observe the model.)
+struct MainWindowFileCommands: View {
+    let model: AppModel
+    let showMainWindow: () -> Void
+
+    var body: some View {
+        let noWorkspace = model.store.currentWorkspace == nil
+        Button("New Note") { showMainWindow(); model.mainActions.newNote(model) }
+            .keyboardShortcut("n", modifiers: [.command])
+            .disabled(noWorkspace)
+        Button("New Folder") { showMainWindow(); model.mainActions.newFolder(model) }
+            .keyboardShortcut("n", modifiers: [.command, .shift])
+            .disabled(noWorkspace)
+        Divider()
+        Button("Open Main Window", action: showMainWindow)
+            .keyboardShortcut("0", modifiers: [.command])
+    }
+}
+
+/// View menu: Enter/Exit Focus Mode (⌃⌘F).
+struct FocusModeCommand: View {
+    let model: AppModel
+    let showMainWindow: () -> Void
+
+    var body: some View {
+        Button(model.focusMode ? "Exit Focus Mode" : "Enter Focus Mode") {
+            showMainWindow()
+            model.mainActions.toggleFocusMode(model)
+        }
+        .keyboardShortcut("f", modifiers: [.command, .control])
+        .disabled(model.store.workspaces.isEmpty)
     }
 }
 
