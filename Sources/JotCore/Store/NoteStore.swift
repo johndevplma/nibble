@@ -31,6 +31,7 @@ public final class NoteStore {
         self.defaults = defaults; self.saveDelay = saveDelay; self.renameDelay = renameDelay
         if let d = defaults.data(forKey: Keys.workspaces),
            let ws = try? JSONDecoder().decode([Workspace].self, from: d) { workspaces = ws }
+        assignMissingAccents()
         if let s = defaults.string(forKey: Keys.current), let id = UUID(uuidString: s),
            workspaces.contains(where: { $0.id == id }) { currentWorkspaceID = id }
         else { currentWorkspaceID = workspaces.first?.id }
@@ -47,7 +48,7 @@ public final class NoteStore {
     public func addWorkspace(url: URL) -> Workspace {
         let u = Self.norm(url)
         if let existing = workspaces.first(where: { $0.url.path == u.path }) { return existing }
-        let w = Workspace(url: u)
+        let w = Workspace(url: u, accent: WorkspaceAccent.next(after: workspaces.compactMap(\.accent)))
         workspaces.append(w)
         persistWorkspaces()
         if currentWorkspaceID == nil { currentWorkspaceID = w.id }
@@ -79,6 +80,21 @@ public final class NoteStore {
     public func selectWorkspace(atIndex i: Int) {
         guard workspaces.indices.contains(i) else { return }
         currentWorkspaceID = workspaces[i].id
+    }
+
+    public func setAccent(_ accent: WorkspaceAccent, forWorkspace id: UUID) {
+        guard let i = workspaces.firstIndex(where: { $0.id == id }), workspaces[i].accent != accent else { return }
+        workspaces[i].accent = accent
+        persistWorkspaces()
+    }
+
+    /// Workspaces saved before accents existed get the next unused colors, in list order.
+    private func assignMissingAccents() {
+        guard workspaces.contains(where: { $0.accent == nil }) else { return }
+        for i in workspaces.indices where workspaces[i].accent == nil {
+            workspaces[i].accent = WorkspaceAccent.next(after: workspaces.compactMap(\.accent))
+        }
+        persistWorkspaces()
     }
 
     private func persistWorkspaces() {
@@ -143,6 +159,9 @@ public final class NoteStore {
     }
 
     var openDocuments: [NoteDocument] { Array(documents.values) }
+
+    /// In-memory text of an open note (may be ahead of the file).
+    func openDocumentText(_ url: URL) -> String? { documents[url.path]?.text }
 
     func scheduleSaveAndRename(_ doc: NoteDocument) {
         saveTasks[doc.id]?.cancel()
@@ -213,6 +232,13 @@ public final class NoteStore {
         try text.write(to: u, atomically: true, encoding: .utf8)
         refresh(containing: u)
         return u
+    }
+
+    /// Popover New Note: an empty note at the top level of the workspace, as the shared document.
+    /// Its file name follows the first line once typed (debounced, or on flush).
+    public func newNoteDocument(inWorkspace id: UUID) throws -> NoteDocument {
+        guard let ws = workspaces.first(where: { $0.id == id }) else { throw StoreError.notFound(URL(fileURLWithPath: "/")) }
+        return document(for: try createNote(inFolder: ws.url))
     }
 
     public func createFolder(inFolder folder: URL, name: String) throws -> URL {

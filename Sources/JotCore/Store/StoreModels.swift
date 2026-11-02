@@ -3,8 +3,23 @@ import Foundation
 public struct Workspace: Identifiable, Codable, Hashable {
     public let id: UUID
     public var url: URL
+    /// Lives only in UserDefaults with the workspace list (never in the folder). Lists saved
+    /// before accents existed decode with nil; the store assigns colors on load.
+    public var accent: WorkspaceAccent?
     public var name: String { url.lastPathComponent }
-    public init(id: UUID = UUID(), url: URL) { self.id = id; self.url = url }
+    public init(id: UUID = UUID(), url: URL, accent: WorkspaceAccent? = nil) { self.id = id; self.url = url; self.accent = accent }
+
+    /// The accent to draw with (assigned workspaces always have one).
+    public var resolvedAccent: WorkspaceAccent { accent ?? .ember }
+
+    private enum CodingKeys: String, CodingKey { case id, url, accent }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        url = try c.decode(URL.self, forKey: .url)
+        // Unknown raw values (a palette color removed later) fall back to reassignment.
+        accent = (try? c.decodeIfPresent(String.self, forKey: .accent)).flatMap { $0.flatMap(WorkspaceAccent.init(rawValue:)) }
+    }
 }
 
 public struct FolderItem: Hashable {
