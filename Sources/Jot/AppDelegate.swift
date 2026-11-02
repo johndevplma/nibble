@@ -6,6 +6,7 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let model: AppModel
     private var mainWindow: NSWindow?
+    private var statusController: StatusItemController?
     private var keyMonitor: Any?
 
     override init() {
@@ -22,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let list = ProcessInfo.processInfo.environment["JOT_FIXTURE_WORKSPACES"] {
             for p in list.split(separator: ":") { model.store.addWorkspace(url: URL(fileURLWithPath: String(p))) }
         }
+        statusController = StatusItemController(model: model)
         installKeyMonitor()
         showMainWindow()
     }
@@ -63,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             w.setFrameAutosaveName("JotMainWindow")
             mainWindow = w
         }
+        statusController?.closePopover()
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
         mainWindow?.makeKeyAndOrderFront(nil)
@@ -83,7 +86,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
             guard mods == .command, let ch = event.charactersIgnoringModifiers, let n = Int(ch), (1...9).contains(n) else { return event }
             let inMain = event.window === self.mainWindow
-            guard inMain else { return event }
+            let inPopover = self.statusController?.owns(event.window) == true
+            guard inMain || inPopover else { return event }
             self.model.store.selectWorkspace(atIndex: n - 1)
             return nil
         }
