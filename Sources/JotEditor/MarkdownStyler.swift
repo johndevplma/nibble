@@ -29,6 +29,18 @@ public final class MarkdownStyler {
             loc = next
         } while loc < ns.length
         storage.endEditing()
+        Self.invalidateGlyphs(storage, full)
+    }
+
+    /// Attribute-only edits don't reliably regenerate glyphs, and hiding works through glyph
+    /// properties, so force glyph + layout invalidation wherever hidden/folded state may change.
+    static func invalidateGlyphs(_ storage: NSTextStorage, _ range: NSRange) {
+        let r = NSIntersectionRange(range, NSRange(location: 0, length: storage.length))
+        for lm in storage.layoutManagers {
+            lm.invalidateGlyphs(forCharacterRange: r, changeInLength: 0, actualCharacterRange: nil)
+            lm.invalidateLayout(forCharacterRange: r, actualCharacterRange: nil)
+            lm.invalidateDisplay(forCharacterRange: r)
+        }
     }
 
     func paragraphStyle(headIndent: CGFloat) -> NSParagraphStyle {
@@ -101,12 +113,14 @@ public final class MarkdownStyler {
             let content = NSRange(location: lineStart + s.contentRange.location, length: s.contentRange.length)
             switch s.style {
             case .bold, .italic:
-                storage.enumerateAttribute(.font, in: content) { value, r, _ in
-                    let f = (value as? NSFont) ?? baseFont
+                storage.enumerateAttributes(in: content) { attrs, r, _ in
+                    let f = (attrs[.font] as? NSFont) ?? baseFont
                     let traits = NSFontManager.shared.traits(of: f)
                     let bold = s.style == .bold || traits.contains(.boldFontMask) || isTitle
-                    let italic = s.style == .italic || traits.contains(.italicFontMask) || f.fontDescriptor.matrix != nil
-                    storage.addAttribute(.font, value: theme.font(bold: bold, italic: italic), range: r)
+                    let italic = s.style == .italic || traits.contains(.italicFontMask) || attrs[.obliqueness] != nil
+                    let styled = theme.font(bold: bold, italic: italic)
+                    storage.addAttribute(.font, value: styled.font, range: r)
+                    if styled.needsOblique { storage.addAttribute(.obliqueness, value: 0.2, range: r) }
                 }
             case .strikethrough:
                 storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: content)
@@ -157,7 +171,7 @@ public final class MarkdownStyler {
             if next == loc || next >= NSMaxRange(full) { break }
             loc = next
         } while loc < ns.length
-        if began { storage.endEditing() }
+        if began { storage.endEditing(); Self.invalidateGlyphs(storage, full) }
     }
 
     func mergedRanges(_ rs: [NSRange]) -> [NSRange] {
@@ -224,6 +238,7 @@ public final class MarkdownStyler {
         for r in have { storage.removeAttribute(.jotFolded, range: r) }
         for r in want { storage.addAttribute(.jotFolded, value: true, range: r) }
         storage.endEditing()
+        for r in have + want { Self.invalidateGlyphs(storage, NSRange(location: max(0, r.location - 1), length: r.length + 2)) }
         return true
     }
 }

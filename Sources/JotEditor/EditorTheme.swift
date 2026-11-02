@@ -27,16 +27,15 @@ public struct EditorTheme: Equatable {
     public static var `default`: EditorTheme { EditorTheme(font: .systemFont(ofSize: 14)) }
 
     var boldFont: NSFont { NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) }
-    func font(bold: Bool, italic: Bool) -> NSFont {
+    /// Font for a style. When the family has no italic face, `needsOblique` is true and the
+    /// caller adds `.obliqueness` (a transformed font draws nothing in this layout path).
+    func font(bold: Bool, italic: Bool) -> (font: NSFont, needsOblique: Bool) {
         var f = font
         if bold { f = NSFontManager.shared.convert(f, toHaveTrait: .boldFontMask) }
-        if italic {
-            let it = NSFontManager.shared.convert(f, toHaveTrait: .italicFontMask)
-            // Fonts without an italic face (e.g. the system font on some versions) get an oblique transform.
-            if NSFontManager.shared.traits(of: it).contains(.italicFontMask) { f = it }
-            else if let o = NSFont(descriptor: f.fontDescriptor, textTransform: AffineTransform(m11: 1, m12: 0, m21: 0.2, m22: 1, tX: 0, tY: 0)) { f = o }
-        }
-        return f
+        guard italic else { return (f, false) }
+        let it = NSFontManager.shared.convert(f, toHaveTrait: .italicFontMask)
+        if NSFontManager.shared.traits(of: it).contains(.italicFontMask) { return (it, false) }
+        return (f, true)
     }
 
     func width(_ s: String, _ f: NSFont? = nil) -> CGFloat { (s as NSString).size(withAttributes: [.font: f ?? font]).width }

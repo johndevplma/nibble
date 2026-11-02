@@ -27,10 +27,45 @@ struct MainWindowView: View {
         .alert("Something went wrong", isPresented: Binding(get: { actions.error != nil }, set: { if !$0 { actions.error = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(actions.error ?? "") }
-        .alert(actions.prompt?.title ?? "", isPresented: Binding(get: { actions.prompt != nil }, set: { if !$0 { actions.prompt = nil } })) {
-            TextField("Name", text: $actions.promptText)
-            Button("Cancel", role: .cancel) { actions.prompt = nil }
-            Button(actions.prompt?.confirm ?? "OK") { actions.commitPrompt(model) }
+        .onChange(of: model.store.currentWorkspaceID) { _, id in
+            // ⌘1–⌘9 / switcher: don't keep editing a note from another workspace.
+            if let d = model.selectedDocument, d.workspaceID != id {
+                model.store.flush(d)
+                model.selectedDocument = nil
+            }
+            model.showingTrash = false
+        }
+        .onChange(of: actions.prompt?.title) { _, title in
+            // AppKit sheet: SwiftUI alert text fields didn't take focus or keep the prefilled name.
+            guard title != nil, let p = actions.prompt else { return }
+            NamePromptSheet.run(title: p.title, confirm: p.confirm, initial: actions.promptText) { name in
+                if let name { actions.promptText = name; actions.commitPrompt(model) } else { actions.prompt = nil }
+            }
+        }
+    }
+}
+
+// MARK: - Name prompt
+
+@MainActor
+enum NamePromptSheet {
+    static func run(title: String, confirm: String, initial: String, completion: @escaping (String?) -> Void) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.addButton(withTitle: confirm)
+        alert.addButton(withTitle: "Cancel")
+        let field = NSTextField(string: initial)
+        field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        let handler: (NSApplication.ModalResponse) -> Void = { r in
+            completion(r == .alertFirstButtonReturn ? field.stringValue : nil)
+        }
+        if let w = NSApp.keyWindow ?? NSApp.mainWindow {
+            alert.beginSheetModal(for: w, completionHandler: handler)
+            DispatchQueue.main.async { alert.window.makeFirstResponder(field); field.selectText(nil) }
+        } else {
+            handler(alert.runModal())
         }
     }
 }
@@ -369,7 +404,7 @@ struct DetailView: View {
         } else if model.showingTrash {
             TrashView(model: model, actions: actions)
         } else if let doc = model.selectedDocument {
-            NoteEditorHost(model: model, document: doc)
+            NoteEditorHost(model: model, document: doc, focusOnLoad: true)
         } else {
             ContentUnavailableView("Select or create a note", systemImage: "doc.text",
                                    description: Text("Press ⌘N to create a new note."))
@@ -384,6 +419,7 @@ struct TrashView: View {
 
     var body: some View {
         let _ = actions.trashVersion
+        let _ = model.store.trees   // re-read the trash manifest whenever the watcher refreshes the workspace
         let items = model.store.currentWorkspace.map { model.store.trashItems(workspaceID: $0.id) } ?? []
         VStack(spacing: 0) {
             HStack {
@@ -395,6 +431,7 @@ struct TrashView: View {
             Divider()
             if items.isEmpty {
                 ContentUnavailableView("Trash is empty", systemImage: "trash")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Table(items) {
                     TableColumn("Name") { i in
@@ -412,6 +449,7 @@ struct TrashView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .alert("Permanently delete all items in the Trash?", isPresented: $confirmEmpty) {
             Button("Cancel", role: .cancel) {}
             Button("Empty Trash", role: .destructive) { actions.emptyTrash(model) }
