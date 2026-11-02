@@ -99,6 +99,8 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         scrollView.drawsBackground = true
         scrollView.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(scrollFrameChanged), name: NSView.frameDidChangeNotification, object: scrollView)
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(visibleRectChanged), name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
         applyThemeToViews()
         updateScrollPastEnd()
     }
@@ -195,6 +197,7 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         lastFenceCount = CodeBlocks.fenceCandidates(in: storage.string as NSString).count
         updateTypingAttributes()
         updateCopyButtons()
+        scheduleLinkToolTips()
         lastRevealRange = revealLines(for: textView.selectedRange())
         updateScrollPastEnd()
     }
@@ -241,6 +244,7 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
     func handleReturn() -> Bool {
         let ns = storage.string as NSString
         let sel = textView.selectedRange()
+        if let r = returnAfterCollapsedHeading(ns, sel) { apply(r, actionName: nil); textView.scrollRangeToVisible(textView.selectedRange()); return true }
         guard var r = MarkdownEditing.returnEdit(in: ns, selection: sel) else { return false }
         // Return at the end of a collapsed item: add the new item after its hidden children.
         if r.edits.count == 1, r.edits[0].range.length == 0, r.edits[0].replacement.hasPrefix("\n") {
@@ -259,6 +263,23 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         apply(r, actionName: nil)
         textView.scrollRangeToVisible(textView.selectedRange())
         return true
+    }
+
+    /// Return at the end of a collapsed heading: the new line goes after the hidden section. Every
+    /// line before the next same-or-higher heading belongs to the section, so the new line would be
+    /// hidden too; the heading is expanded so the caret stays visible.
+    func returnAfterCollapsedHeading(_ ns: NSString, _ sel: NSRange) -> EditResult? {
+        guard sel.length == 0, storage.length > 0 else { return nil }
+        let line = TextLines.lineRange(in: ns, at: sel.location)
+        guard sel.location == NSMaxRange(line.range), line.range.location > 0,
+              storage.attribute(.jotCollapsed, at: min(line.range.location, storage.length - 1), effectiveRange: nil) != nil,
+              MarkdownParser.parse(ns.substring(with: line.range) as NSString).isHeading,
+              let kids = MarkdownStyler.childrenRange(ns, parent: line) else { return nil }
+        toggleCollapse(lineAt: line)   // expand (records the change for persistence)
+        var end = NSMaxRange(kids)
+        if end > 0, ns.character(at: end - 1) == 0x0A { end -= 1 }  // before the last child's newline
+        return EditResult(edits: [TextEdit(range: NSRange(location: end, length: 0), replacement: "\n")],
+                          selection: NSRange(location: end + 1, length: 0))
     }
 
     func handleIndent(outdent: Bool) -> Bool {
@@ -316,21 +337,57 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         for loc in checked { startCheckAnimation(at: loc) }
     }
 
-    /// Paste. `raw` (Paste and Match Style): the text as is (line endings normalized). Otherwise a
-    /// URL over a one-line selection makes a link; in code the text is verbatim; elsewhere tabs
-    /// become indent units.
-    public func paste(raw: Bool) {
-        guard textView.isEditable, let s = NSPasteboard.general.string(forType: .string) else { return }
+    public enum PasteMode { case formatted, plain }
+
+    /// Paste.
+    /// - `.formatted` (⌘V): rich text on the pasteboard (HTML preferred, else RTF/RTFD) becomes
+    ///   Markdown; plain text keeps the plain rules (a URL over a one-line selection makes a link,
+    ///   tabs become indent units). Rich text that is all monospaced (code from an editor or a
+    ///   terminal) pastes as its plain text.
+    /// - `.plain` (⇧⌘V, ⌥⇧⌘V): the plain string, line endings normalized, nothing else.
+    /// - In a code block both paste the plain text verbatim. One undo step each.
+    public func paste(_ mode: PasteMode) {
+        guard textView.isEditable else { return }
+        let pb = NSPasteboard.general
         let ns = storage.string as NSString
         let sel = textView.selectedRange()
-        if !raw, let r = MarkdownEditing.pasteLink(in: ns, selection: sel, pasted: s) {
-            apply(r, actionName: "Paste")
-            return
+        let plain = pb.string(forType: .string)
+        let text: String
+        if mode == .plain || isInCode(sel.location) {
+            guard let t = plain ?? Self.richText(pb)?.string else { return }
+            text = MarkdownEditing.normalizeLineEndings(t)
+        } else if plain.flatMap(MarkdownEditing.pastedLinkURL) == nil, let md = Self.markdown(fromRich: pb) {
+            text = md
+        } else {
+            guard let t = plain ?? Self.richText(pb)?.string else { return }
+            if let r = MarkdownEditing.pasteLink(in: ns, selection: sel, pasted: t) { apply(r, actionName: "Paste"); return }
+            text = MarkdownEditing.sanitizePaste(t, inCode: false)
         }
-        let clean = raw ? MarkdownEditing.normalizeLineEndings(s) : MarkdownEditing.sanitizePaste(s, inCode: isInCode(sel.location))
-        apply(EditResult(edits: [TextEdit(range: sel, replacement: clean)],
-                         selection: NSRange(location: sel.location + (clean as NSString).length, length: 0)), actionName: "Paste")
+        apply(EditResult(edits: [TextEdit(range: sel, replacement: text)],
+                         selection: NSRange(location: sel.location + (text as NSString).length, length: 0)), actionName: "Paste")
         textView.scrollRangeToVisible(textView.selectedRange())
+    }
+
+    /// Back-compat for the earlier API: `raw` = `.plain`.
+    public func paste(raw: Bool) { paste(raw ? .plain : .formatted) }
+
+    /// Markdown for the pasteboard's rich text, nil when there is none (or it's all code / empty).
+    static func markdown(fromRich pb: NSPasteboard) -> String? {
+        if let html = pb.string(forType: .html) ?? pb.data(forType: .html).flatMap({ String(data: $0, encoding: .utf8) }),
+           let r = HTMLToMarkdown.convert(html) {
+            return r.allMonospace || r.markdown.isEmpty ? nil : r.markdown
+        }
+        if let a = richText(pb) {
+            let r = AttributedToMarkdown.convert(a)
+            return r.allMonospace || r.markdown.isEmpty ? nil : r.markdown
+        }
+        return nil
+    }
+
+    static func richText(_ pb: NSPasteboard) -> NSAttributedString? {
+        if let d = pb.data(forType: .rtfd), let a = NSAttributedString(rtfd: d, documentAttributes: nil) { return a }
+        if let d = pb.data(forType: .rtf), let a = NSAttributedString(rtf: d, documentAttributes: nil) { return a }
+        return nil
     }
 
     // MARK: Links
@@ -354,6 +411,64 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         guard found, let url = MarkdownLinks.openableURL(l.url) else { return nil }
         return (l.text, url)
     }
+
+    /// Cursor for the pointer at `point`: a pointing hand over a showing copy button, or over a
+    /// link while ⌘ is held; nil = the text view's normal cursor (I-beam).
+    func cursor(at point: NSPoint, modifiers: NSEvent.ModifierFlags) -> NSCursor? {
+        if isOnCopyButton(point) { return .pointingHand }
+        if modifiers.contains(.command), link(atPoint: point) != nil { return .pointingHand }
+        return nil
+    }
+
+    /// Tooltip rects (view coordinates) for the links on the visible lines: the link's visible
+    /// text (one rect per line fragment) with "url" + "⌘-click to open".
+    func linkToolTips() -> [(rect: NSRect, text: String)] {
+        guard storage.length > 0, let container = textView.textContainer else { return [] }
+        let ns = storage.string as NSString
+        let origin = textView.textContainerOrigin
+        var visible = textView.visibleRect
+        if visible.isEmpty { visible = textView.bounds }
+        let gr = layout.glyphRange(forBoundingRect: visible.offsetBy(dx: -origin.x, dy: -origin.y), in: container)
+        let chars = layout.characterRange(forGlyphRange: gr, actualGlyphRange: nil)
+        let blocks = CodeBlocks.find(in: ns)
+        var out: [(NSRect, String)] = []
+        var loc = ns.lineRange(for: NSRange(location: min(chars.location, ns.length), length: 0)).location
+        let end = NSMaxRange(chars)
+        while loc <= end, loc <= ns.length {
+            let info = TextLines.lineRange(in: ns, at: loc)
+            if storage.attribute(.jotFolded, at: min(info.range.location, storage.length - 1), effectiveRange: nil) == nil {
+                let p = MarkdownParser.parse(ns, line: info, blocks: blocks)
+                for sp in p.spans where sp.style == .link || sp.style == .url {
+                    guard let u = sp.url, u.length > 0 else { continue }
+                    let url = (ns.substring(with: info.range) as NSString).substring(with: u)
+                    let text = NSRange(location: info.range.location + sp.contentRange.location, length: sp.contentRange.length)
+                    let g = layout.glyphRange(forCharacterRange: text, actualCharacterRange: nil)
+                    layout.enumerateEnclosingRects(forGlyphRange: g, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container) { r, _ in
+                        out.append((r.offsetBy(dx: origin.x, dy: origin.y), url + "\n⌘-click to open"))
+                    }
+                }
+            }
+            let next = NSMaxRange(info.enclosingRange)
+            if next == loc || info.enclosingRange.length == info.range.length { break }
+            loc = next
+        }
+        return out
+    }
+
+    private var toolTipsScheduled = false
+
+    /// Rebuilds the link tooltips on the next run loop pass (coalesces keystrokes and scrolling).
+    func scheduleLinkToolTips() {
+        guard !toolTipsScheduled else { return }
+        toolTipsScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.toolTipsScheduled = false
+            self.textView.setLinkToolTips(self.linkToolTips())
+        }
+    }
+
+    @objc func visibleRectChanged() { scheduleLinkToolTips() }
 
     /// ⌘-click: opens the link under the point. False when there's no openable link there.
     func openLink(atPoint point: NSPoint) -> Bool {
@@ -477,6 +592,11 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         let line = TextLines.lineRange(in: ns, at: min(ci, ns.length))
         guard CodeBlocks.role(at: line.range.location, in: ns) == nil else { return false }  // code is literal
         let parsed = MarkdownParser.parse(ns.substring(with: line.range) as NSString)
+        // Heading chevron (on the line's first character).
+        if parsed.isHeading, storage.attribute(.jotFoldable, at: line.range.location, effectiveRange: nil) != nil {
+            let r = layout.foldControlRect(atCharacter: line.range.location, origin: origin).insetBy(dx: -4, dy: -4)
+            if r.contains(point) { toggleCollapse(lineAt: line); return true }
+        }
         guard let m = parsed.marker else { return false }
         let markerStart = line.range.location + m.range.location
 
@@ -714,6 +834,7 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         notifyCollapsedIfChanged()
         updateScrollPastEnd()
         updateCopyButtons()
+        scheduleLinkToolTips()
     }
 
     func restylePending() {
@@ -732,7 +853,9 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         let fences = CodeBlocks.fenceCandidates(in: ns)
         if fences.count != lastFenceCount || fences.contains(where: { $0 >= start && $0 <= end }) { end = ns.length }
         lastFenceCount = fences.count
-        styler.style(storage, lineRange: NSRange(location: start, length: end - start), selection: textView.selectedRange())
+        styler.style(storage, lineRange: NSRange(location: start, length: end - start), selection: textView.selectedRange(), keepTokens: true)
+        if end < ns.length { styler.refreshSyntax(storage, after: NSRange(location: start, length: end - start)) }
+        styler.endPass()
         styler.refreshFolds(storage)
         updateTypingAttributes()
     }
@@ -764,6 +887,7 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
     // MARK: Scroll past end
 
     @objc func scrollFrameChanged() {
+        scheduleLinkToolTips()
         // Keep the document view as wide as the clip view so the container wraps.
         let w = scrollView.contentSize.width
         if abs(textView.frame.width - w) > 0.5 { textView.setFrameSize(NSSize(width: w, height: max(textView.frame.height, scrollView.contentSize.height))) }

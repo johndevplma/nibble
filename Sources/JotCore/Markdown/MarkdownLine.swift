@@ -136,7 +136,7 @@ public enum MarkdownParser {
     }
 
     /// `#{1,6} ` at offset 0 (the space is required).
-    static func parseHeading(_ ns: NSString) -> HeadingMarker? {
+    public static func parseHeading(_ ns: NSString) -> HeadingMarker? {
         var n = 0
         while n < ns.length, n < 7, ns.character(at: n) == 0x23 /* # */ { n += 1 }
         guard (1...6).contains(n), n < ns.length, ns.character(at: n) == 0x20 else { return nil }

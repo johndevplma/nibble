@@ -27,33 +27,45 @@ final class JotLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
 
     // MARK: Glyph hiding
 
+    /// Hidden markers (`.jotHidden`: inline delimiters, heading / quote markers, rules) become
+    /// zero-advance control glyphs, not null glyphs: TextKit 1 attaches null glyphs that follow a
+    /// line break to the *previous* line fragment, so a hidden `### ` at a paragraph start moved the
+    /// paragraph start out of the heading's fragment and its paragraphSpacingBefore was dropped
+    /// (the gap then changed when the marker was revealed and laid out again). Control glyphs are
+    /// typeset as real glyphs (correct line breaks and paragraph spacing) but neither drawn nor
+    /// advanced. Folded text (`.jotFolded`) stays null glyphs + zero-height fragments.
     func layoutManager(_ layoutManager: NSLayoutManager, shouldGenerateGlyphs glyphs: UnsafePointer<CGGlyph>,
                        properties props: UnsafePointer<NSLayoutManager.GlyphProperty>, characterIndexes charIndexes: UnsafePointer<Int>,
                        font aFont: NSFont, forGlyphRange glyphRange: NSRange) -> Int {
         guard let storage = textStorage, glyphRange.length > 0 else { return 0 }
         var newProps: [NSLayoutManager.GlyphProperty]? = nil
         var runEnd = -1
-        var runHidden = false
+        var runHidden = false, runFolded = false
         for i in 0..<glyphRange.length {
             let ci = charIndexes[i]
             if ci >= runEnd {
-                var r1 = NSRange(), r2 = NSRange(), r3 = NSRange()
-                let h = storage.attribute(.jotHidden, at: ci, effectiveRange: &r1) != nil
-                let f = storage.attribute(.jotFolded, at: ci, effectiveRange: &r2) != nil
-                // A hidden rule (`---`) keeps real glyphs so its line keeps its own fragment; they
-                // are skipped when drawing instead (see drawGlyphs).
-                let rule = storage.attribute(.jotRule, at: ci, effectiveRange: &r3) != nil
-                runHidden = (h && !rule) || f
-                runEnd = min(NSMaxRange(r1), NSMaxRange(r2), NSMaxRange(r3))
+                var r1 = NSRange(), r2 = NSRange()
+                runHidden = storage.attribute(.jotHidden, at: ci, effectiveRange: &r1) != nil
+                runFolded = storage.attribute(.jotFolded, at: ci, effectiveRange: &r2) != nil
+                runEnd = min(NSMaxRange(r1), NSMaxRange(r2))
             }
-            if runHidden {
+            if runFolded || runHidden {
                 if newProps == nil { newProps = Array(UnsafeBufferPointer(start: props, count: glyphRange.length)) }
-                newProps![i] = .null
+                newProps![i] = runFolded ? .null : .controlCharacter
             }
         }
         guard let p = newProps else { return 0 }
         p.withUnsafeBufferPointer { setGlyphs(glyphs, properties: $0.baseAddress!, characterIndexes: charIndexes, font: aFont, forGlyphRange: glyphRange) }
         return glyphRange.length
+    }
+
+    func layoutManager(_ layoutManager: NSLayoutManager, shouldUse action: NSLayoutManager.ControlCharacterAction,
+                       forControlCharacterAt charIndex: Int) -> NSLayoutManager.ControlCharacterAction {
+        guard let s = textStorage, charIndex < s.length, s.attribute(.jotHidden, at: charIndex, effectiveRange: nil) != nil,
+              s.attribute(.jotFolded, at: charIndex, effectiveRange: nil) == nil else { return action }
+        let c = (s.string as NSString).character(at: charIndex)
+        guard c != 0x0A, c != 0x0D, c != 0x09 else { return action }  // real control characters keep their action
+        return .zeroAdvancement
     }
 
     func layoutManager(_ layoutManager: NSLayoutManager, shouldSetLineFragmentRect lineFragmentRect: UnsafeMutablePointer<NSRect>,
@@ -116,7 +128,7 @@ final class JotLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     func ruleRect(forLineAt lineStart: Int, origin: NSPoint) -> NSRect {
         guard let storage = textStorage else { return .zero }
         let line = (storage.string as NSString).lineRange(for: NSRange(location: lineStart, length: 0))
-        // Hidden rule glyphs stay real glyphs (only their drawing is skipped), so the line keeps its fragment.
+        // Hidden rule glyphs are zero-advance control glyphs, so the line keeps its own fragment.
         let g = glyphRange(forCharacterRange: line, actualCharacterRange: nil)
         guard g.length > 0 else { return .zero }
         let frag = lineFragmentRect(forGlyphAt: NSMaxRange(g) - 1, effectiveRange: nil)
@@ -215,26 +227,9 @@ final class JotLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     // MARK: Decorations
 
     override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
-        guard let storage = textStorage, let container = textContainers.first else {
-            super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin); return
-        }
+        super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
+        guard let storage = textStorage, let container = textContainers.first else { return }
         let charRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
-        // Skip the glyphs of hidden rules; draw everything else.
-        var skip: [NSRange] = []
-        storage.enumerateAttribute(.jotRule, in: charRange) { v, r, _ in
-            guard v != nil else { return }
-            storage.enumerateAttribute(.jotHidden, in: r) { h, hr, _ in
-                if h != nil { skip.append(glyphRange(forCharacterRange: hr, actualCharacterRange: nil)) }
-            }
-        }
-        var loc = glyphsToShow.location
-        let end = NSMaxRange(glyphsToShow)
-        for g in skip.sorted(by: { $0.location < $1.location }) {
-            let stop = min(g.location, end)
-            if stop > loc { super.drawGlyphs(forGlyphRange: NSRange(location: loc, length: stop - loc), at: origin) }
-            loc = max(loc, NSMaxRange(g))
-        }
-        if loc < end { super.drawGlyphs(forGlyphRange: NSRange(location: loc, length: end - loc), at: origin) }
         let ns = storage.string as NSString
         storage.enumerateAttribute(.jotMarker, in: charRange) { value, clipped, _ in
             guard let raw = value as? Int, let deco = MarkerDecoration(rawValue: raw) else { return }

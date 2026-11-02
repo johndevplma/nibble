@@ -17,6 +17,8 @@ extension NSAttributedString.Key {
     static let jotCode = NSAttributedString.Key("jotCode")
     /// On every quote line (not the title). Consecutive lines form one run = one bar.
     static let jotQuote = NSAttributedString.Key("jotQuote")
+    /// On a highlighted code token: CodeTokenKind raw value (also lets restyles compare token runs).
+    static let jotSyntax = NSAttributedString.Key("jotSyntax")
     /// On a horizontal-rule line: NSNumber(line start). The layout manager draws the hairline.
     static let jotRule = NSAttributedString.Key("jotRule")
 }
@@ -61,6 +63,26 @@ public struct EditorColors: Equatable {
             return c.withAlphaComponent(c.alphaComponent * (dark ? 0.075 : 0.05))
         }
     }
+    /// Code highlighting palette: muted, calm, ≥ 4.5:1 against the code panel on Paper in both
+    /// appearances (checked in SyntaxContrastTests). Fixed hues, independent of the accent.
+    static let syntaxPalette: [CodeTokenKind: (light: UInt32, dark: UInt32)] = [
+        .keyword: (0x8A3A87, 0xD9A5D6),   // plum
+        .string:  (0x3D6B2A, 0xA6CB8B),   // sage green
+        .comment: (0x6B675F, 0x9D988F),   // warm grey (not italic)
+        .number:  (0x8A5300, 0xE2B266),   // ochre
+        .type:    (0x2D5E8C, 0x8DB7DE),   // slate blue
+    ]
+
+    static func hex(_ v: UInt32) -> NSColor {
+        NSColor(srgbRed: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255, blue: CGFloat(v & 0xFF) / 255, alpha: 1)
+    }
+
+    static let syntaxColors: [CodeTokenKind: NSColor] = syntaxPalette.mapValues { pair in
+        NSColor(name: nil) { a in a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? hex(pair.dark) : hex(pair.light) }
+    }
+
+    static func syntax(_ kind: CodeTokenKind) -> NSColor { syntaxColors[kind]! }
+
     /// Horizontal rule hairline.
     var ruleInk: NSColor { Self.alpha(secondaryInk, 0.4) }
     /// Quote bar: secondary ink, softened (calm in both appearances; no accent).
