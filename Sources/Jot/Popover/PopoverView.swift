@@ -23,6 +23,10 @@ struct PopoverView: View {
             }
         }
         .frame(width: 380, height: 540)
+        .onChange(of: state.document?.url) { _, url in
+            // The note was trashed from the main window: leave it.
+            if let url, url.path.contains("/.trash/") { state.document = nil }
+        }
     }
 
     private var header: some View {

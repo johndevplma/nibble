@@ -154,6 +154,31 @@ extension NoteEditorController {
         #expect(c.textView.selectedRange().location == 19)
     }
 
+    @Test func returnOnCollapsedItemAddsAfterHiddenChildren() {
+        let (c, _) = makeEditor("T\n- a\n  - b\n- c", collapsed: [CollapsedLine(line: 1, text: "- a")])
+        c.caret(5)  // end of "- a"
+        c.textView.insertNewline(nil)
+        #expect(c.string == "T\n- a\n  - b\n- \n- c")
+        #expect(c.styler.foldedRuns(c.storage) == [NSRange(location: 6, length: 6)])  // "  - b\n" still hidden
+    }
+
+    @Test func backspaceIntoHiddenTextUnfoldsInsteadOfDeleting() {
+        let (c, _) = makeEditor("T\n- a\n  - b\n- c", collapsed: [CollapsedLine(line: 1, text: "- a")])
+        c.caret(12)  // start of "- c"
+        c.textView.deleteBackward(nil)
+        #expect(c.string == "T\n- a\n  - b\n- c")
+        #expect(c.styler.foldedRuns(c.storage).isEmpty)
+    }
+
+    @Test func markedTextIsNotSyncedUntilCommitted() {
+        let (c, d) = makeEditor("T\n")
+        c.caret(2)
+        c.textView.setMarkedText("ka", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(d.text == "T\n")
+        c.textView.insertText("か", replacementRange: c.textView.markedRange())
+        #expect(d.text == "T\nか")
+    }
+
     @Test func largeDocumentTypingIsIncremental() {
         let body = (0..<3000).map { "- item \($0) with **bold** text" }.joined(separator: "\n")
         let (c, _) = makeEditor("T\n" + body)
