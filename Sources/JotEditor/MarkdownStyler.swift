@@ -1,0 +1,229 @@
+import AppKit
+import JotCore
+
+/// The one styling engine. Applies display attributes to a text storage for a range of lines.
+/// Characters are never changed here; only attributes.
+@MainActor
+public final class MarkdownStyler {
+    public var theme: EditorTheme
+
+    public init(theme: EditorTheme) { self.theme = theme }
+
+    // MARK: Whole document / line ranges
+
+    public func styleAll(_ storage: NSTextStorage, selection: NSRange?) {
+        style(storage, lineRange: NSRange(location: 0, length: storage.length), selection: selection)
+    }
+
+    /// Restyles every line intersecting `range`. Preserves `.jotCollapsed`; `.jotFolded` is reapplied by the caller.
+    public func style(_ storage: NSTextStorage, lineRange range: NSRange, selection: NSRange?) {
+        let ns = storage.string as NSString
+        let full = ns.lineRange(for: NSRange(location: min(range.location, ns.length), length: min(range.length, ns.length - min(range.location, ns.length))))
+        storage.beginEditing()
+        var loc = full.location
+        repeat {
+            let info = TextLines.lineRange(in: ns, at: loc)
+            styleLine(storage, ns: ns, info: info, selection: selection)
+            let next = NSMaxRange(info.enclosingRange)
+            if next == loc || next >= NSMaxRange(full) { break }
+            loc = next
+        } while loc < ns.length
+        storage.endEditing()
+    }
+
+    func paragraphStyle(headIndent: CGFloat) -> NSParagraphStyle {
+        let p = NSMutableParagraphStyle()
+        p.lineHeightMultiple = theme.lineHeightMultiple
+        p.headIndent = headIndent
+        p.paragraphSpacing = 2
+        return p
+    }
+
+    func styleLine(_ storage: NSTextStorage, ns: NSString, info: LineInfo, selection: NSRange?) {
+        let lineStart = info.range.location
+        let lineNS = ns.substring(with: info.range) as NSString
+        let parsed = MarkdownParser.parse(lineNS)
+        let isTitle = lineStart == 0
+        let wasCollapsed = info.enclosingRange.length > 0 && storage.attribute(.jotCollapsed, at: info.enclosingRange.location, effectiveRange: nil) != nil
+
+        let baseFont = isTitle ? theme.boldFont : theme.font
+        var checked = false
+        if let m = parsed.marker, case .checkbox(let c) = m.kind { checked = c }
+        let textColor: NSColor = checked ? .secondaryLabelColor : .labelColor
+
+        // Indent width: each leading space is kerned so 2 spaces == one indent step.
+        let spaceW = theme.width(" ", baseFont)
+        let spaceKern = theme.indentStep / 2 - spaceW
+        var headIndent = CGFloat(parsed.indentLength) * theme.indentStep / 2
+        if parsed.marker != nil { headIndent += markerVisualWidth(parsed, lineNS: lineNS, font: baseFont) }
+
+        let para = paragraphStyle(headIndent: headIndent)
+        storage.setAttributes([.font: baseFont, .foregroundColor: textColor, .paragraphStyle: para], range: info.enclosingRange)
+        if wasCollapsed { storage.addAttribute(.jotCollapsed, value: true, range: info.enclosingRange) }
+
+        if parsed.indentLength > 0 {
+            storage.addAttribute(.kern, value: spaceKern, range: NSRange(location: lineStart, length: parsed.indentLength))
+        }
+        if let m = parsed.marker {
+            let mr = NSRange(location: lineStart + m.range.location, length: m.range.length)
+            switch m.kind {
+            case .bullet, .checkbox:
+                let deco: MarkerDecoration
+                if case .checkbox(let c) = m.kind { deco = c ? .checked : .unchecked } else { deco = .bullet }
+                storage.addAttribute(.foregroundColor, value: NSColor.clear, range: mr)
+                storage.addAttribute(.jotMarker, value: deco.rawValue, range: mr)
+                // Squeeze/stretch the marker characters to a fixed visual width.
+                let natural = theme.width(lineNS.substring(with: m.range), baseFont)
+                let kern = (theme.markerWidth - natural) / CGFloat(m.range.length)
+                storage.addAttribute(.kern, value: kern, range: mr)
+            case .numbered:
+                storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: mr)
+                let natural = theme.width(lineNS.substring(with: m.range), baseFont)
+                if natural < theme.markerWidth {
+                    storage.addAttribute(.kern, value: theme.markerWidth - natural, range: NSRange(location: NSMaxRange(mr) - 1, length: 1))
+                }
+            }
+        }
+
+        // Foldable: next line is non-blank and deeper.
+        if let m = parsed.marker, NSMaxRange(info.enclosingRange) < ns.length {
+            let next = TextLines.lineRange(in: ns, at: NSMaxRange(info.enclosingRange))
+            if next.range.location > lineStart {
+                let np = MarkdownParser.parse(ns.substring(with: next.range) as NSString)
+                if !np.isBlank, np.indentLength > parsed.indentLength {
+                    storage.addAttribute(.jotFoldable, value: NSNumber(value: wasCollapsed), range: NSRange(location: lineStart + m.range.location, length: 1))
+                }
+            }
+        }
+
+        // Inline spans.
+        for s in parsed.spans {
+            let content = NSRange(location: lineStart + s.contentRange.location, length: s.contentRange.length)
+            switch s.style {
+            case .bold, .italic:
+                storage.enumerateAttribute(.font, in: content) { value, r, _ in
+                    let f = (value as? NSFont) ?? baseFont
+                    let traits = NSFontManager.shared.traits(of: f)
+                    let bold = s.style == .bold || traits.contains(.boldFontMask) || isTitle
+                    let italic = s.style == .italic || traits.contains(.italicFontMask) || f.fontDescriptor.matrix != nil
+                    storage.addAttribute(.font, value: theme.font(bold: bold, italic: italic), range: r)
+                }
+            case .strikethrough:
+                storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: content)
+            }
+            for d in [s.openRange, s.closeRange] {
+                storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: NSRange(location: lineStart + d.location, length: d.length))
+            }
+        }
+        applyHidden(storage, parsed: parsed, lineStart: lineStart, selection: selection)
+    }
+
+    func markerVisualWidth(_ p: ParsedLine, lineNS: NSString, font: NSFont) -> CGFloat {
+        guard let m = p.marker else { return 0 }
+        if case .numbered = m.kind { return max(theme.markerWidth, theme.width(lineNS.substring(with: m.range), font)) }
+        return theme.markerWidth
+    }
+
+    // MARK: Inline marker hiding
+
+    func applyHidden(_ storage: NSTextStorage, parsed: ParsedLine, lineStart: Int, selection: NSRange?) {
+        storage.removeAttribute(.jotHidden, range: NSRange(location: lineStart, length: parsed.length))
+        for r in InlineReveal.hiddenMarkerRanges(parsed, lineStart: lineStart, selection: selection) {
+            storage.addAttribute(.jotHidden, value: true, range: r)
+        }
+    }
+
+    /// Recomputes only the hidden-marker attribute for the lines intersecting `range`.
+    /// Only touches storage where the hidden set actually changes, so layout isn't invalidated needlessly.
+    public func updateReveal(_ storage: NSTextStorage, lines range: NSRange, selection: NSRange?) {
+        let ns = storage.string as NSString
+        guard range.location <= ns.length else { return }
+        let full = ns.lineRange(for: NSRange(location: range.location, length: min(range.length, ns.length - range.location)))
+        var loc = full.location
+        var began = false
+        repeat {
+            let info = TextLines.lineRange(in: ns, at: loc)
+            let parsed = MarkdownParser.parse(ns.substring(with: info.range) as NSString)
+            if !parsed.spans.isEmpty {
+                let want = InlineReveal.hiddenMarkerRanges(parsed, lineStart: info.range.location, selection: selection)
+                var have: [NSRange] = []
+                storage.enumerateAttribute(.jotHidden, in: info.range) { v, r, _ in if v != nil { have.append(r) } }
+                if mergedRanges(want) != have {
+                    if !began { storage.beginEditing(); began = true }
+                    applyHidden(storage, parsed: parsed, lineStart: info.range.location, selection: selection)
+                }
+            }
+            let next = NSMaxRange(info.enclosingRange)
+            if next == loc || next >= NSMaxRange(full) { break }
+            loc = next
+        } while loc < ns.length
+        if began { storage.endEditing() }
+    }
+
+    func mergedRanges(_ rs: [NSRange]) -> [NSRange] {
+        var out: [NSRange] = []
+        for r in rs.sorted(by: { $0.location < $1.location }) {
+            if let last = out.last, NSMaxRange(last) == r.location { out[out.count - 1].length += r.length } else { out.append(r) }
+        }
+        return out
+    }
+
+    // MARK: Folding
+
+    /// Current `.jotFolded` runs.
+    func foldedRuns(_ storage: NSTextStorage) -> [NSRange] {
+        var out: [NSRange] = []
+        storage.enumerateAttribute(.jotFolded, in: NSRange(location: 0, length: storage.length)) { v, r, _ in if v != nil { out.append(r) } }
+        return out
+    }
+
+    /// Ranges that should be folded given the `.jotCollapsed` lines in storage.
+    func desiredFolds(_ storage: NSTextStorage) -> [NSRange] {
+        let ns = storage.string as NSString
+        var out: [NSRange] = []
+        storage.enumerateAttribute(.jotCollapsed, in: NSRange(location: 0, length: storage.length)) { v, r, _ in
+            guard v != nil else { return }
+            var loc = r.location
+            while loc < NSMaxRange(r) {
+                let info = TextLines.lineRange(in: ns, at: loc)
+                if let h = Self.childrenRange(ns, parent: info) { out.append(h) }
+                let next = NSMaxRange(info.enclosingRange)
+                if next == loc { break }
+                loc = next
+            }
+        }
+        return mergedRanges(out.sorted { $0.location < $1.location }.reduce(into: [NSRange]()) { acc, r in
+            if let last = acc.last, NSMaxRange(last) >= NSMaxRange(r) { return }  // nested inside an outer fold
+            if let last = acc.last, NSMaxRange(last) > r.location { acc[acc.count - 1] = NSUnionRange(last, r) } else { acc.append(r) }
+        })
+    }
+
+    /// Range of the children lines of `parent` (from first child start to the start of the next sibling).
+    static func childrenRange(_ ns: NSString, parent: LineInfo) -> NSRange? {
+        let p = MarkdownParser.parse(ns.substring(with: parent.range) as NSString)
+        guard p.isListItem else { return nil }
+        var end = NSMaxRange(parent.enclosingRange)
+        let start = end
+        while end < ns.length {
+            let info = TextLines.lineRange(in: ns, at: end)
+            let c = MarkdownParser.parse(ns.substring(with: info.range) as NSString)
+            guard !c.isBlank, c.indentLength > p.indentLength else { break }
+            end = NSMaxRange(info.enclosingRange)
+            if info.enclosingRange.length == 0 { break }
+        }
+        return end > start ? NSRange(location: start, length: end - start) : nil
+    }
+
+    /// Reapplies `.jotFolded` only when the desired set differs from what's in storage.
+    @discardableResult
+    public func refreshFolds(_ storage: NSTextStorage) -> Bool {
+        let want = desiredFolds(storage)
+        let have = foldedRuns(storage)
+        guard want != have else { return false }
+        storage.beginEditing()
+        for r in have { storage.removeAttribute(.jotFolded, range: r) }
+        for r in want { storage.addAttribute(.jotFolded, value: true, range: r) }
+        storage.endEditing()
+        return true
+    }
+}

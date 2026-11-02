@@ -1,0 +1,165 @@
+import AppKit
+import Testing
+@testable import JotCore
+@testable import JotEditor
+
+@MainActor final class MemDoc: EditorDocument {
+    var text: String
+    var observers: [UUID: (AnyObject?, (String) -> Void)] = [:]
+    init(_ t: String) { text = t }
+    func setText(_ t: String, from source: AnyObject?) {
+        guard t != text else { return }
+        text = t
+        for (_, o) in observers where o.0 !== source { o.1(t) }
+    }
+    func addObserver(_ owner: AnyObject, _ handler: @escaping (String) -> Void) -> UUID { let id = UUID(); observers[id] = (owner, handler); return id }
+    func removeObserver(_ token: UUID) { observers[token] = nil }
+}
+
+@MainActor func makeEditor(_ text: String, collapsed: [CollapsedLine] = [], doc: EditorDocument? = nil) -> (NoteEditorController, EditorDocument) {
+    let d = doc ?? MemDoc(text)
+    let c = NoteEditorController(scrollPastEnd: true)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400), styleMask: [.titled], backing: .buffered, defer: true)
+    window.contentView = c.scrollView
+    c.load(d, collapsed: collapsed)
+    window.makeFirstResponder(c.textView)
+    return (c, d)
+}
+
+extension NoteEditorController {
+    var string: String { textView.string }
+    func type(_ s: String) { textView.insertText(s, replacementRange: textView.selectedRange()) }
+    func caret(_ loc: Int) { textView.setSelectedRange(NSRange(location: loc, length: 0)) }
+    func hiddenRanges() -> [NSRange] {
+        var out: [NSRange] = []
+        storage.enumerateAttribute(.jotHidden, in: NSRange(location: 0, length: storage.length)) { v, r, _ in if v != nil { out.append(r) } }
+        return out
+    }
+}
+
+@MainActor @Suite struct EditorBehavior {
+    @Test func returnContinuesAndRenumbers() {
+        let (c, d) = makeEditor("T\n1. a\n2. b")
+        c.caret(8)  // end of "1. a"? "T\n1. a\n" -> line "1. a" ends at 6
+        c.caret(6)
+        c.textView.insertNewline(nil)
+        c.type("x")
+        #expect(c.string == "T\n1. a\n2. x\n3. b")
+        #expect(d.text == c.string)
+    }
+
+    @Test func returnOnEmptyItemEndsList() {
+        let (c, _) = makeEditor("T\n- a")
+        c.caret(5)
+        c.textView.insertNewline(nil)
+        c.textView.insertNewline(nil)
+        #expect(c.string == "T\n- a\n")
+    }
+
+    @Test func tabIndentsAndBacktabOutdents() {
+        let (c, _) = makeEditor("T\n- a")
+        c.caret(5)
+        c.textView.insertTab(nil)
+        #expect(c.string == "T\n  - a")
+        c.textView.insertBacktab(nil)
+        #expect(c.string == "T\n- a")
+    }
+
+    @Test func undoRevertsAutoFormatAsOneStep() {
+        let (c, _) = makeEditor("T\n1. a\n2. b")
+        c.caret(1)  // end of title
+        c.caret(6)
+        c.textView.insertNewline(nil)
+        #expect(c.string == "T\n1. a\n2. \n3. b")
+        c.textView.undoManager?.undo()
+        #expect(c.string == "T\n1. a\n2. b")
+    }
+
+    @Test func checkboxNormalizesWhenTyped() {
+        let (c, _) = makeEditor("T\n")
+        c.caret(2)
+        c.type("[")
+        c.type("]")
+        c.type(" ")
+        #expect(c.string == "T\n- [ ] ")
+    }
+
+    @Test func inlineMarkersHideAndReveal() {
+        let (c, _) = makeEditor("T\nsome **bold** text")
+        c.caret(0)
+        #expect(c.hiddenRanges() == [NSRange(location: 7, length: 2), NSRange(location: 13, length: 2)])
+        c.caret(10)  // inside the span
+        #expect(c.hiddenRanges().isEmpty)
+        c.caret(17)
+        #expect(c.hiddenRanges().count == 2)
+    }
+
+    @Test func toggleBoldAtSelection() {
+        let (c, _) = makeEditor("T\nword")
+        c.textView.setSelectedRange(NSRange(location: 2, length: 4))
+        c.toggleInline(.bold)
+        #expect(c.string == "T\n**word**")
+        c.toggleInline(.bold)
+        #expect(c.string == "T\nword")
+    }
+
+    @Test func pasteConvertsTabs() {
+        let (c, _) = makeEditor("T\n")
+        c.caret(2)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("\t- a", forType: .string)
+        c.textView.paste(nil)
+        #expect(c.string == "T\n  - a")
+    }
+
+    @Test func collapsedStateLoadsAndFolds() {
+        let (c, _) = makeEditor("T\n- a\n  - b\n- c", collapsed: [CollapsedLine(line: 1, text: "- a")])
+        #expect(c.styler.foldedRuns(c.storage) == [NSRange(location: 6, length: 6)])
+        #expect(c.storage.attribute(.jotFoldable, at: 2, effectiveRange: nil) as? NSNumber == true)
+        #expect(c.collapsedLines == [CollapsedLine(line: 1, text: "- a")])
+    }
+
+    @Test func caretSkipsFoldedLines() {
+        let (c, _) = makeEditor("T\n- a\n  - b\n- c", collapsed: [CollapsedLine(line: 1, text: "- a")])
+        c.caret(5)
+        c.textView.moveRight(nil)  // would enter the hidden child line
+        #expect(c.textView.selectedRange().location == 12)
+        c.textView.moveLeft(nil)
+        #expect(c.textView.selectedRange().location == 5)
+    }
+
+    @Test func toggleCollapseReportsChange() {
+        var reported: [[CollapsedLine]] = []
+        let (c, _) = makeEditor("T\n- a\n  - b")
+        c.onCollapsedChange = { reported.append($0) }
+        c.toggleCollapse(lineAt: TextLines.lineRange(in: c.storage.string as NSString, at: 2))
+        #expect(reported == [[CollapsedLine(line: 1, text: "- a")]])
+        c.toggleCollapse(lineAt: TextLines.lineRange(in: c.storage.string as NSString, at: 2))
+        #expect(reported.last == [])
+    }
+
+    @Test func checkboxToggleIsUndoable() {
+        let (c, d) = makeEditor("T\n- [ ] a")
+        c.toggleCheckbox(lineAt: 2)
+        #expect(d.text == "T\n- [x] a")
+        c.textView.undoManager?.undo()
+        #expect(c.string == "T\n- [ ] a")
+    }
+
+    @Test func externalChangeKeepsCaret() {
+        let (c, d) = makeEditor("T\nhello world")
+        c.caret(13)
+        d.setText("T\nhello brave world", from: nil)
+        #expect(c.string == "T\nhello brave world")
+        #expect(c.textView.selectedRange().location == 19)
+    }
+
+    @Test func largeDocumentTypingIsIncremental() {
+        let body = (0..<3000).map { "- item \($0) with **bold** text" }.joined(separator: "\n")
+        let (c, _) = makeEditor("T\n" + body)
+        c.caret(c.storage.length / 2)
+        let clock = ContinuousClock()
+        let t = clock.measure { for _ in 0..<50 { c.type("x") } }
+        #expect(t < .seconds(1), "50 keystrokes took \(t)")
+    }
+}
