@@ -5,11 +5,11 @@ import json, os
 
 # name: (light, dark, light high-contrast, dark high-contrast)
 COLORS = {
-    # Paper surfaces: warm paper in light mode, soft graphite in dark mode.
-    "Paper":        ("#FAF7F1", "#1F1E1C", "#FFFFFF", "#141413"),
-    "PaperList":    ("#F4F0E8", "#242321", "#F4F0E8", "#1A1918"),
+    # Paper surfaces: near-neutral paper in light mode, soft graphite in dark mode.
+    "Paper":        ("#FAFAF9", "#1F1E1C", "#FFFFFF", "#141413"),
+    "PaperList":    ("#F3F3F1", "#242321", "#F3F3F1", "#1A1918"),
     "Ink":          ("#2B2824", "#E8E4DD", "#000000", "#FFFFFF"),
-    "InkSecondary": ("#7A746B", "#9C968C", "#4E4943", "#C9C3B9"),
+    "InkSecondary": ("#6B6A66", "#9C968C", "#4E4943", "#C9C3B9"),
     # Marks drawn on an accent fill (check marks, prominent button labels).
     "OnAccent":     ("#FFFFFF", "#1A1917", "#FFFFFF", "#000000"),
     # Workspace accents (WorkspaceAccent.assetName). Each clears 4.3:1 on Paper in both modes.
@@ -21,6 +21,7 @@ COLORS = {
     "AccentRose":     ("#B53A61", "#F08BAA", "#962A4D", "#FFA9C2"),
     "AccentTeal":     ("#1C777C", "#5EC6CA", "#125F63", "#82DDE0"),
     "AccentOchre":    ("#93660E", "#E2B04E", "#79520A", "#F2C670"),
+    "AccentMidnight": ("#1E3A78", "#6F8EE6", "#142A5C", "#8FA8F0"),
 }
 
 def comp(h):

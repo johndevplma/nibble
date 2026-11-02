@@ -40,8 +40,15 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] app, _ in
             MainActor.assumeIsolated { self?.popover.appearance = app.effectiveAppearance }
         }
+        // Close when Jot stops being the active app (Cmd-Tab, clicking another app). The transient
+        // behavior alone missed this after a menu had been open in the popover.
+        resignObserver = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification,
+                                                                object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.closePopover() }
+        }
         installTestHook()
     }
+    private var resignObserver: NSObjectProtocol?
 
     /// Test hook for runtime checks (only with JOT_DEFAULTS_SUITE): the distributed notification
     /// `jot.test.togglePopover` with the suite name as object toggles the popover, since

@@ -38,7 +38,8 @@ final class AppModel {
     /// Editor theme for the main window (readable measure) or the popover (full width).
     func editorTheme(compact: Bool) -> EditorTheme {
         EditorTheme(font: settings.font, colors: Brand.editorColors(accent: accent),
-                    maxTextWidth: compact ? 0 : CGFloat(settings.editorWidth))
+                    maxTextWidth: compact ? 0 : CGFloat(settings.editorWidth),
+                    titleScale: CGFloat(settings.titleSize.scale))
     }
 
     /// Opens a note in the main window editor.
@@ -68,6 +69,7 @@ final class AppSettings {
     var size: Double { didSet { defaults.set(size, forKey: "fontSize") } }
     var editorWidth: Double { didSet { defaults.set(editorWidth, forKey: EditorWidth.defaultsKey) } }
     var theme: ThemePreference { didSet { theme.save(to: defaults); applyTheme() } }
+    var titleSize: TitleSize { didSet { titleSize.save(to: defaults) } }
 
     static let systemFamily = "System"
 
@@ -78,6 +80,7 @@ final class AppSettings {
         size = s > 0 ? s : 15
         editorWidth = EditorWidth.load(from: defaults)
         theme = ThemePreference.load(from: defaults)
+        titleSize = TitleSize.load(from: defaults)
     }
 
     /// App-wide: the main window, popover and Settings all inherit NSApp.appearance.

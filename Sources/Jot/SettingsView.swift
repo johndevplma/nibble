@@ -45,6 +45,11 @@ private struct GeneralSettings: View {
                         Text("\(Int(settings.size)) pt").monospacedDigit()
                     }
                 }
+                Picker("Title size", selection: $settings.titleSize) {
+                    ForEach(TitleSize.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityHint("The size of each note’s first line.")
                 LabeledContent {
                     HStack(spacing: 10) {
                         Slider(value: $settings.editorWidth, in: EditorWidth.range, step: 20) {
@@ -153,7 +158,7 @@ private struct WorkspaceRow: View {
     }
 }
 
-/// The eight palette colors as selectable circles; the current one is ringed.
+/// The palette colors as selectable circles; the current one is ringed.
 private struct AccentSwatches: View {
     let selection: WorkspaceAccent
     let select: (WorkspaceAccent) -> Void

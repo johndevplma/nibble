@@ -89,7 +89,7 @@ private struct PopoverListView: View {
                     .padding(.trailing, 10)
                     .frame(height: 28)
                     .overlay(alignment: .leading) { AccentDot(accent: ws.resolvedAccent).padding(.leading, 11) }
-                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .glassEffect(.regular, in: .capsule)
                     .help("Switch workspace")
                     .accessibilityLabel("Workspace: \(ws.name)")
                 } else {
@@ -106,19 +106,13 @@ private struct PopoverListView: View {
                 .buttonBorderShape(.circle)
                 .help("Open in app")
                 .accessibilityLabel("Open in app")
-                Menu {
-                    Button("Settings…", action: openSettings).keyboardShortcut(",")
-                    Divider()
-                    Button("Quit Jot") { NSApp.terminate(nil) }.keyboardShortcut("q")
-                } label: {
-                    Image(systemName: "ellipsis")
+                // An AppKit menu: a SwiftUI Menu inside interactive glass in the popover opened and
+                // closed again on the same click.
+                Button { MoreMenu.show(openSettings: openSettings) } label: {
+                    Image(systemName: "ellipsis").frame(width: 16, height: 16)
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .tint(Color(nsColor: Brand.ink))
-                .fixedSize()
-                .frame(width: 28, height: 28)
-                .glassEffect(.regular.interactive(), in: .circle)
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
                 .help("More")
                 .accessibilityLabel("More")
             }
@@ -131,10 +125,11 @@ private struct PopoverListView: View {
 
     private var newNoteButton: some View {
         Button(action: newNote) {
-            Label("New Note", systemImage: "square.and.pencil")
-                .foregroundStyle(Color(nsColor: Brand.onAccent))
+            NewNoteIcon()
         }
         .buttonStyle(.glassProminent)
+        .buttonBorderShape(.circle)
+        .accessibilityLabel("New Note")
         .tint(model.accentColor)   // the one tinted control: the primary action
         .keyboardShortcut("n")
         .help("New note in \(store.currentWorkspace?.name ?? "this workspace") (⌘N)")
@@ -321,5 +316,40 @@ private struct PopoverNoteView: View {
         let first = document.text.prefix { $0 != "\n" }
         let t = NoteListing.plain(String(first))
         return t.isEmpty ? "New Note" : t
+    }
+}
+
+/// The popover's "More" menu (Settings…, Quit), shown as a native menu under the pointer.
+@MainActor
+enum MoreMenu {
+    private final class Target: NSObject {
+        let openSettings: () -> Void
+        init(_ openSettings: @escaping () -> Void) { self.openSettings = openSettings }
+        @objc func settings(_ sender: Any?) { openSettings() }
+    }
+    private static var target: Target?
+
+    static func show(openSettings: @escaping () -> Void) {
+        guard let event = NSApp.currentEvent, let view = event.window?.contentView else { return }
+        let t = Target(openSettings)
+        target = t
+        let menu = NSMenu()
+        let settings = NSMenuItem(title: "Settings…", action: #selector(Target.settings(_:)), keyEquivalent: ",")
+        settings.target = t
+        menu.addItem(settings)
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: "Quit Jot", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        NSMenu.popUpContextMenu(menu, with: event, for: view)
+    }
+}
+
+/// New Note glyph: OnAccent on the accent fill; secondary when the window is inactive and the
+/// prominent glass drops its tint (a white glyph would vanish on the pale fill).
+private struct NewNoteIcon: View {
+    @Environment(\.controlActiveState) private var active
+    var body: some View {
+        Image(systemName: "square.and.pencil")
+            .foregroundStyle(active == .inactive ? Color.secondary : Color(nsColor: Brand.onAccent))
+            .frame(width: 16, height: 16)
     }
 }

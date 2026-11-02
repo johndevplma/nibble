@@ -21,7 +21,7 @@ import Testing
             try! FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
             made.append(f.store.addWorkspace(url: u).accent)
         }
-        #expect(made == [.blue, .forest, .plum, .graphite, .rose, .teal, .ochre, .ember, .blue])
+        #expect(made == [.blue, .forest, .plum, .graphite, .rose, .teal, .ochre, .midnight, .ember])
     }
 
     @Test func accentPersistsAndIsNotWrittenIntoTheFolder() {
@@ -55,6 +55,20 @@ import Testing
     @Test func assetNames() {
         #expect(WorkspaceAccent.ember.assetName == "AccentEmber")
         #expect(WorkspaceAccent.allCases.count == Set(WorkspaceAccent.allCases.map(\.displayName)).count)
+    }
+}
+
+@Suite struct TitleSizeTests {
+    @Test func loadSaveAndDefault() {
+        let suite = "JotTitleTests-\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: suite)!
+        #expect(TitleSize.load(from: d) == .medium)
+        TitleSize.small.save(to: d)
+        #expect(TitleSize.load(from: d) == .small)
+        d.set("huge", forKey: TitleSize.defaultsKey)
+        #expect(TitleSize.load(from: d) == .medium)
+        #expect(TitleSize.allCases.map(\.scale) == [1.3, 1.5, 1.7])
+        d.removePersistentDomain(forName: suite)
     }
 }
 
