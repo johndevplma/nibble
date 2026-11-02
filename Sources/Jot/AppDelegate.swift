@@ -13,12 +13,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // JOT_DEFAULTS_SUITE lets test runs use a throwaway preferences domain.
         let suite = ProcessInfo.processInfo.environment["JOT_DEFAULTS_SUITE"]
         let defaults = suite.flatMap { UserDefaults(suiteName: $0) } ?? .standard
-        model = AppModel(store: NoteStore(defaults: defaults), fonts: FontSettings(defaults: defaults))
+        // JOT_SAVE_DELAY (seconds) is a test hook for checking flush-on-quit/close with a long debounce.
+        let env = ProcessInfo.processInfo.environment
+        let delay = env["JOT_SAVE_DELAY"].flatMap(Double.init).map { Duration.milliseconds(Int($0 * 1000)) } ?? .milliseconds(400)
+        model = AppModel(store: NoteStore(defaults: defaults, saveDelay: delay, renameDelay: max(delay, .seconds(1))),
+                         fonts: FontSettings(defaults: defaults))
         super.init()
         model.showMainWindow = { [weak self] in self?.showMainWindow() }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Test hook: JOT_APPEARANCE=dark|light forces the app appearance (instead of changing system settings).
+        switch ProcessInfo.processInfo.environment["JOT_APPEARANCE"] {
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        default: break
+        }
         // Test hook: JOT_FIXTURE_WORKSPACES=/path/a:/path/b adds fixture workspaces (used for runtime checks).
         if let list = ProcessInfo.processInfo.environment["JOT_FIXTURE_WORKSPACES"] {
             for p in list.split(separator: ":") { model.store.addWorkspace(url: URL(fileURLWithPath: String(p))) }

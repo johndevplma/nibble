@@ -43,6 +43,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         guard let button = statusItem.button else { return }
         // Activate so the popover's window becomes key and receives typing/shortcuts even in .accessory mode.
         NSApp.activate()
+        popover.appearance = NSApp.appearance   // follow an app-level appearance override if one is set
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
     }
