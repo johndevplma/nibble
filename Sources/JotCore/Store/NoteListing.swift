@@ -1,0 +1,175 @@
+import Foundation
+
+/// One row of the note list (main window middle column, popover recents, search results).
+public struct NoteSummary: Identifiable, Hashable, Sendable {
+    public var id: URL { url }
+    public var url: URL
+    public var title: String
+    /// First line of body text after the title, Markdown markers stripped; or, for search,
+    /// the line around the first match.
+    public var snippet: String
+    /// UTF-16 ranges in `title` / `snippet` matching the search query (empty outside search).
+    public var titleMatches: [NSRange]
+    public var snippetMatches: [NSRange]
+    public var modified: Date
+    /// Folder path relative to the workspace ("" for the top level).
+    public var folder: String
+}
+
+/// What the note list shows.
+public enum NoteScope: Hashable, Sendable {
+    /// Every note in the workspace, newest first.
+    case allNotes
+    /// Notes directly in this folder (the workspace root = its top-level notes).
+    case folder(URL)
+}
+
+public enum NoteListing {
+    /// Plain-text preview line: skips the title line and blank lines; strips list, checkbox,
+    /// heading and inline markers.
+    public static func snippet(of text: String, maxLength: Int = 140) -> String {
+        var first = true
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            if first { first = false; continue }
+            let s = plain(String(raw))
+            if !s.isEmpty { return String(s.prefix(maxLength)) }
+        }
+        return ""
+    }
+
+    /// One line with Markdown markers removed.
+    public static func plain(_ line: String) -> String {
+        let p = MarkdownParser.parse(line)
+        let ns = line as NSString
+        let start = p.contentStart
+        guard start < ns.length else { return "" }
+        var hidden = IndexSet()
+        for s in p.spans {
+            hidden.insert(integersIn: s.openRange.location..<NSMaxRange(s.openRange))
+            hidden.insert(integersIn: s.closeRange.location..<NSMaxRange(s.closeRange))
+        }
+        var out = ""
+        var i = start
+        while i < ns.length {
+            let r = ns.rangeOfComposedCharacterSequence(at: i)
+            if !hidden.contains(i) { out += ns.substring(with: r) }
+            i = NSMaxRange(r)
+        }
+        return out.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Case- and diacritic-insensitive occurrences of `query` in `s`.
+    public static func matches(of query: String, in s: String) -> [NSRange] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return [] }
+        let ns = s as NSString
+        var out: [NSRange] = []
+        var from = 0
+        while from < ns.length {
+            let r = ns.range(of: q, options: [.caseInsensitive, .diacriticInsensitive], range: NSRange(location: from, length: ns.length - from))
+            guard r.location != NSNotFound else { break }
+            out.append(r)
+            from = NSMaxRange(r)
+        }
+        return out
+    }
+
+    /// Search snippet: the matching body line (markers stripped) with some context before the match.
+    static func searchSnippet(_ text: String, query: String) -> String? {
+        var first = true
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            defer { first = false }
+            if first { continue }
+            let line = plain(String(raw))
+            guard let r = matches(of: query, in: line).first else { continue }
+            let ns = line as NSString
+            let start = max(0, r.location - 40)
+            let safeStart = start == 0 ? 0 : ns.rangeOfComposedCharacterSequence(at: start).location
+            let tail = ns.substring(from: safeStart)
+            return (safeStart > 0 ? "…" : "") + String(tail.prefix(140))
+        }
+        return nil
+    }
+
+    /// Newest first; ties by title.
+    public static func sorted(_ notes: [NoteSummary]) -> [NoteSummary] {
+        notes.sorted { $0.modified != $1.modified ? $0.modified > $1.modified
+                       : $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+}
+
+extension NoteStore {
+    /// Notes for the list column, newest first.
+    public func notes(in scope: NoteScope) -> [NoteSummary] {
+        guard let ws = currentWorkspace else { return [] }
+        let items: [NoteItem]
+        switch scope {
+        case .allNotes:
+            items = allNoteItems(trees[ws.id] ?? [])
+        case .folder(let url):
+            let p = Self.norm(url).path
+            if p == ws.url.path { items = directNotes(trees[ws.id] ?? []) }
+            else { items = folderNode(p, in: trees[ws.id] ?? []).map { directNotes($0.children) } ?? [] }
+        }
+        return NoteListing.sorted(items.map { summary($0, in: ws, text: text(for: $0)) })
+    }
+
+    /// The most recently modified notes in the current workspace (popover).
+    public func recentNotes(limit: Int = 50) -> [NoteSummary] {
+        Array(notes(in: .allNotes).prefix(limit))
+    }
+
+    /// Workspace-wide search in titles and bodies (including unsaved text), newest first,
+    /// with match ranges for highlighting.
+    public func searchNotes(_ query: String) -> [NoteSummary] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, let ws = currentWorkspace else { return [] }
+        var out: [NoteSummary] = []
+        for item in allNoteItems(trees[ws.id] ?? []) {
+            let body = text(for: item)
+            let titleHits = NoteListing.matches(of: q, in: item.title)
+            let bodySnippet = NoteListing.searchSnippet(body, query: q)
+            guard !titleHits.isEmpty || bodySnippet != nil else { continue }
+            var s = summary(item, in: ws, text: body)
+            s.titleMatches = titleHits
+            if let bodySnippet { s.snippet = bodySnippet }
+            s.snippetMatches = NoteListing.matches(of: q, in: s.snippet)
+            out.append(s)
+        }
+        return NoteListing.sorted(out)
+    }
+
+    // MARK: Helpers
+
+    private func text(for item: NoteItem) -> String {
+        openDocumentText(item.url) ?? (try? String(contentsOf: item.url, encoding: .utf8)) ?? ""
+    }
+
+    private func summary(_ n: NoteItem, in ws: Workspace, text: String) -> NoteSummary {
+        let folderPath = n.url.deletingLastPathComponent().path
+        let rel = folderPath == ws.url.path ? "" : String(folderPath.dropFirst(ws.url.path.count + 1))
+        return NoteSummary(url: n.url, title: n.title, snippet: NoteListing.snippet(of: text),
+                           titleMatches: [], snippetMatches: [], modified: n.modified, folder: rel)
+    }
+
+    private func directNotes(_ nodes: [TreeNode]) -> [NoteItem] {
+        nodes.compactMap { if case .note(let n) = $0 { return n }; return nil }
+    }
+
+    private func allNoteItems(_ nodes: [TreeNode]) -> [NoteItem] {
+        nodes.flatMap { node -> [NoteItem] in
+            switch node {
+            case .note(let n): return [n]
+            case .folder(let f): return allNoteItems(f.children)
+            }
+        }
+    }
+
+    private func folderNode(_ path: String, in nodes: [TreeNode]) -> FolderItem? {
+        for case .folder(let f) in nodes {
+            if f.url.path == path { return f }
+            if path.hasPrefix(f.url.path + "/"), let hit = folderNode(path, in: f.children) { return hit }
+        }
+        return nil
+    }
+}

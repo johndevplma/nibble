@@ -5,3 +5,4 @@ progress/
 .DS_Store
 .swiftpm/
 build-impl/
+build-*/
