@@ -75,7 +75,8 @@ public final class NoteTextView: NSTextView {
         if mods == [.command, .option], key == "c" { controller.insertCodeBlock(); return true }
         if mods == .command, key == "'" { controller.insertQuote(); return true }
         if mods == [.command, .option, .shift], key == "c" { controller.copyBlockAtCaret(); return true }
-        if mods == [.command, .option, .shift], key == "v" { controller.paste(raw: true); return true }
+        if mods == [.command, .option, .shift], key == "v" { controller.paste(.plain); return true }
+        if mods == [.command, .shift], key == "v" { controller.paste(.plain); return true }
         if mods == .command, key == "k" { controller.insertLink(); return true }
         if mods == .command, key == "l" { controller.checkboxCommand(); return true }
         if mods == [.command, .shift], key == "z" { undoManager?.redo(); return true }
@@ -126,7 +127,42 @@ public final class NoteTextView: NSTextView {
         super.mouseMoved(with: event)
         let p = convert(event.locationInWindow, from: nil)
         controller?.hover(at: p)
-        if controller?.isOnCopyButton(p) == true { NSCursor.pointingHand.set() }
+        updateCursor(at: p, modifiers: event.modifierFlags)
+    }
+
+    /// ⌘ pressed / released while the pointer rests over a link: switch the cursor.
+    public override func flagsChanged(with event: NSEvent) {
+        super.flagsChanged(with: event)
+        guard let w = window else { return }
+        let p = convert(w.mouseLocationOutsideOfEventStream, from: nil)
+        guard bounds.contains(p) else { return }
+        updateCursor(at: p, modifiers: event.modifierFlags, reset: true)
+    }
+
+    func updateCursor(at p: NSPoint, modifiers: NSEvent.ModifierFlags, reset: Bool = false) {
+        if let c = controller?.cursor(at: p, modifiers: modifiers) { c.set() }
+        else if reset { NSCursor.iBeam.set() }
+    }
+
+    // MARK: Link tooltips
+
+    /// Owns the tooltip strings (a separate object so NSTextView's own tooltip handling is untouched).
+    final class ToolTipOwner: NSObject, NSViewToolTipOwner {
+        var texts: [NSView.ToolTipTag: String] = [:]
+        func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+            texts[tag] ?? ""
+        }
+    }
+    let toolTipOwner = ToolTipOwner()
+    /// The link tooltips currently installed (for tests).
+    private(set) var linkToolTipRects: [(rect: NSRect, text: String)] = []
+
+    /// Replaces the link tooltip rects (view coordinates).
+    func setLinkToolTips(_ tips: [(rect: NSRect, text: String)]) {
+        removeAllToolTips()
+        toolTipOwner.texts = [:]
+        for t in tips { toolTipOwner.texts[addToolTip(t.rect, owner: toolTipOwner, userData: nil)] = t.text }
+        linkToolTipRects = tips
     }
 
     public override func mouseExited(with event: NSEvent) {
@@ -136,12 +172,13 @@ public final class NoteTextView: NSTextView {
 
     // MARK: Plain-text paste
 
-    public override func paste(_ sender: Any?) { pastePlain() }
-    /// Paste and Match Style (⌥⇧⌘V): the raw text, never turned into a link.
-    public override func pasteAsPlainText(_ sender: Any?) { controller?.paste(raw: true) }
-    public override func pasteAsRichText(_ sender: Any?) { pastePlain() }
+    /// ⌘V: with formatting (rich text → Markdown).
+    public override func paste(_ sender: Any?) { controller?.paste(.formatted) }
+    /// ⇧⌘V "Paste as Plain Text" and ⌥⇧⌘V "Paste and Match Style": values only.
+    public override func pasteAsPlainText(_ sender: Any?) { controller?.paste(.plain) }
+    public override func pasteAsRichText(_ sender: Any?) { controller?.paste(.formatted) }
 
-    func pastePlain() { controller?.paste(raw: false) }
+    func pastePlain() { controller?.paste(.formatted) }
 
     public override var readablePasteboardTypes: [NSPasteboard.PasteboardType] { [.string] }
 

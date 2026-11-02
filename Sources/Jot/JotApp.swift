@@ -17,6 +17,12 @@ struct JotApp: App {
             CommandGroup(after: .sidebar) {
                 FocusModeCommand(model: delegate.model, showMainWindow: delegate.showMainWindow)
             }
+            // Edit: ⌘V pastes with formatting (rich text → Markdown); ⇧⌘V pastes values only.
+            // (The system "Paste and Match Style" ⌥⇧⌘V stays as an alias of the plain paste.)
+            CommandGroup(after: .pasteboard) {
+                Button("Paste as Plain Text") { NSApp.sendAction(#selector(NSTextView.pasteAsPlainText(_:)), to: nil, from: nil) }
+                    .keyboardShortcut("v", modifiers: [.command, .shift])
+            }
             // No underline / rich-text font menu: only the three inline styles.
             CommandGroup(replacing: .textFormatting) {
                 Button("Bold") { NSApp.sendAction(#selector(NoteTextViewActions.toggleBoldface(_:)), to: nil, from: nil) }

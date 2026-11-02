@@ -16,10 +16,14 @@ public final class MarkdownStyler {
     }
 
     /// Restyles every line intersecting `range`. Preserves `.jotCollapsed`; `.jotFolded` is reapplied by the caller.
-    public func style(_ storage: NSTextStorage, lineRange range: NSRange, selection: NSRange?) {
+    /// `keepTokens`: reuse code tokens across calls within one edit pass (the caller clears them
+    /// with `endPass()`); otherwise each call tokenizes afresh.
+    public func style(_ storage: NSTextStorage, lineRange range: NSRange, selection: NSRange?, keepTokens: Bool = false) {
         let ns = storage.string as NSString
         let full = ns.lineRange(for: NSRange(location: min(range.location, ns.length), length: min(range.length, ns.length - min(range.location, ns.length))))
         let blocks = CodeBlocks.find(in: ns)
+        if !keepTokens { tokenCache = [:] }
+        defer { if !keepTokens { tokenCache = [:] } }
         storage.beginEditing()
         var loc = full.location
         repeat {
@@ -31,6 +35,69 @@ public final class MarkdownStyler {
         } while loc < ns.length
         storage.endEditing()
         Self.invalidateGlyphs(storage, full)
+    }
+
+    // MARK: Syntax highlighting
+
+    /// Lexers per block start, valid during one style pass (a block is scanned at most once per pass).
+    private var tokenCache: [Int: SyntaxLexer] = [:]
+    /// Ends an edit pass started with `style(…, keepTokens: true)`.
+    public func endPass() { tokenCache = [:] }
+
+    /// Tokens of `block` overlapping `range` (lexed lazily up to the range end).
+    func tokens(for block: CodeBlock, ns: NSString, in range: NSRange) -> [CodeToken] {
+        var lexer = tokenCache[block.open.location]
+        if let l = lexer, let from = l.emittingFrom, from > range.location { lexer = nil }  // asked for an earlier line: restart
+        if lexer == nil { lexer = SyntaxLexer(ns, block: block); tokenCache[block.open.location] = lexer }
+        guard let lexer else { return [] }
+        lexer.advance(to: NSMaxRange(range), emitFrom: range.location)
+        return Self.tokens(lexer.tokens, in: range)
+    }
+
+    /// Tokens of `tokens` (sorted) clipped to `range`.
+    static func tokens(_ tokens: [CodeToken], in range: NSRange) -> [CodeToken] {
+        // Binary search for the first token ending after range.location.
+        var lo = 0, hi = tokens.count
+        while lo < hi { let m = (lo + hi) / 2; if NSMaxRange(tokens[m].range) <= range.location { lo = m + 1 } else { hi = m } }
+        var out: [CodeToken] = []
+        var i = lo
+        while i < tokens.count, tokens[i].range.location < NSMaxRange(range) {
+            let r = NSIntersectionRange(tokens[i].range, range)
+            if r.length > 0 { out.append(CodeToken(tokens[i].kind, r)) }
+            i += 1
+        }
+        return out
+    }
+
+    /// After an edit inside a highlighted code block, later lines of that block may change color
+    /// (an opened `/*` or `"""`). Uses that block's tokens and restyles the following lines whose
+    /// token runs differ from storage, stopping at the first line that matches including its line
+    /// break (a token crossing the break marks "still inside a comment/string", so a matching
+    /// line ends in the same state and nothing after it can change).
+    public func refreshSyntax(_ storage: NSTextStorage, after range: NSRange) {
+        let ns = storage.string as NSString
+        let blocks = CodeBlocks.find(in: ns)
+        let at = min(max(0, NSMaxRange(range) - 1), ns.length)
+        guard let block = blocks.last(where: { $0.open.location <= at && NSMaxRange($0.range) > at }),
+              SyntaxHighlight.language(for: block.language(in: ns)) != nil else { return }
+        let end = min(block.close?.location ?? ns.length, ns.length)
+        var loc = NSMaxRange(range)
+        var changed: NSRange?
+        storage.beginEditing()
+        while loc < end {
+            let info = TextLines.lineRange(in: ns, at: loc)
+            let want = tokens(for: block, ns: ns, in: info.enclosingRange).map { [$0.kind.rawValue, $0.range.location, $0.range.length] }
+            var have: [[Int]] = []
+            storage.enumerateAttribute(.jotSyntax, in: info.enclosingRange) { v, r, _ in if let k = v as? Int { have.append([k, r.location, r.length]) } }
+            if want == have { break }
+            styleCodeLine(storage, ns: ns, info: info, role: .content, blocks: blocks)
+            changed = changed.map { NSUnionRange($0, info.enclosingRange) } ?? info.enclosingRange
+            let next = NSMaxRange(info.enclosingRange)
+            if next == loc { break }
+            loc = next
+        }
+        storage.endEditing()
+        if let changed { Self.invalidateGlyphs(storage, changed) }
     }
 
     /// Attribute-only edits don't reliably regenerate glyphs, and hiding works through glyph
@@ -89,6 +156,14 @@ public final class MarkdownStyler {
                                .foregroundColor: fence ? colors.secondaryInk : colors.ink,
                                .paragraphStyle: codeParagraphStyle(role, lastLine: lastLine),
                                .jotCode: NSNumber(value: blockStart)], range: info.enclosingRange)
+        // Highlighting: attributes only, from the block's tokens (state carried from the block start).
+        guard role == .content, info.enclosingRange.length > 0,
+              let block = blocks.last(where: { $0.open.location <= info.range.location }),
+              SyntaxHighlight.language(for: block.language(in: ns)) != nil else { return }
+        // Includes the line break when a token crosses it (see refreshSyntax).
+        for t in tokens(for: block, ns: ns, in: info.enclosingRange) {
+            storage.addAttributes([.foregroundColor: EditorColors.syntax(t.kind), .jotSyntax: t.kind.rawValue], range: t.range)
+        }
     }
 
     /// Typing attributes for a caret on a code line (so an empty code line has the code line height).
@@ -182,6 +257,17 @@ public final class MarkdownStyler {
             }
         }
 
+        // Foldable heading (not the title): the next line exists and isn't a same-or-higher heading.
+        // The chevron sits on the line's first character (the hidden `#`), in the gutter.
+        if let h = parsed.heading, lineStart > 0, NSMaxRange(info.enclosingRange) < ns.length,
+           info.enclosingRange.length > info.range.length {
+            let next = TextLines.lineRange(in: ns, at: NSMaxRange(info.enclosingRange))
+            let nh = CodeBlocks.role(ofLineAt: next.range.location, in: blocks) == nil
+                ? MarkdownParser.parseHeading(ns.substring(with: next.range) as NSString) : nil
+            if !(nh.map { $0.level <= h.level } ?? false) {
+                storage.addAttribute(.jotFoldable, value: NSNumber(value: wasCollapsed), range: NSRange(location: lineStart, length: 1))
+            }
+        }
         // Foldable: next line is non-blank and deeper.
         if let m = parsed.marker, NSMaxRange(info.enclosingRange) < ns.length {
             let next = TextLines.lineRange(in: ns, at: NSMaxRange(info.enclosingRange))
@@ -313,6 +399,7 @@ public final class MarkdownStyler {
     /// code line; and a fence sits at column 0, so the scan stops before any code block.
     static func childrenRange(_ ns: NSString, parent: LineInfo) -> NSRange? {
         let p = MarkdownParser.parse(ns.substring(with: parent.range) as NSString)
+        if p.isHeading { return Collapse.headingChildren(ns, parent: parent, blocks: CodeBlocks.find(in: ns)) }
         guard p.isListItem else { return nil }
         var end = NSMaxRange(parent.enclosingRange)
         let start = end
