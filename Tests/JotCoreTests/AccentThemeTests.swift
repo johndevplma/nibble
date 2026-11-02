@@ -98,3 +98,26 @@ import Testing
         #expect(b.url.lastPathComponent == "Untitled 2.md")
     }
 }
+
+@MainActor @Suite struct DiscardNewNoteTests {
+    @Test func untouchedNewNoteIsRemovedTypedOneStays() throws {
+        let f = Fixture()
+        let empty = try f.store.newNoteDocument(inWorkspace: f.ws.id)
+        #expect(f.store.discardIfUntouched(empty))
+        #expect(!FileManager.default.fileExists(atPath: empty.url.path))
+        #expect(f.store.trees[f.ws.id]?.isEmpty == true)
+
+        let typed = try f.store.newNoteDocument(inWorkspace: f.ws.id)
+        typed.setText("Kept", from: nil)
+        f.store.flush(typed)
+        #expect(!f.store.discardIfUntouched(typed))
+        #expect(f.read(typed.url) == "Kept")
+    }
+
+    @Test func neverRemovesOtherNotes() {
+        let f = Fixture()
+        let u = f.write("Empty.md", "")
+        #expect(!f.store.discardIfUntouched(f.store.document(for: u)))
+        #expect(f.exists("Empty.md"))
+    }
+}

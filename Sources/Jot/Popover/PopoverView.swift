@@ -2,6 +2,9 @@ import AppKit
 import JotCore
 import SwiftUI
 
+/// Menu bar popover: recent notes on paper under a floating glass header, or one note in the
+/// shared paper editor. Liquid Glass is used only for the header controls (navigation layer);
+/// the whole surface underneath is opaque paper, so glass never sits on the popover's own material.
 struct PopoverView: View {
     let model: AppModel
     @Bindable var state: PopoverState
@@ -11,15 +14,14 @@ struct PopoverView: View {
     private var store: NoteStore { model.store }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
+        ZStack {
+            Color(nsColor: Brand.paper).ignoresSafeArea()
             if let doc = state.document {
-                noteBar(doc)
-                Divider()
-                NoteEditorHost(model: model, document: doc, isPopover: true, focusOnLoad: true)
+                PopoverNoteView(model: model, document: doc,
+                                back: { model.leavePopoverNote(doc); state.document = nil },
+                                openInApp: { openInApp(doc.url) })
             } else {
-                noteList
+                PopoverListView(model: model, state: state, openInApp: openInApp, openSettings: openSettings)
             }
         }
         .frame(width: 380, height: 540)
@@ -27,86 +29,297 @@ struct PopoverView: View {
             // The note was trashed from the main window: leave it.
             if let url, url.path.contains("/.trash/") { state.document = nil }
         }
+        .onChange(of: store.currentWorkspaceID) { _, _ in
+            // Workspace switch (header menu or ⌘1–⌘9): leave a note from another workspace.
+            if let d = state.document, d.workspaceID != store.currentWorkspaceID { model.leavePopoverNote(d); state.document = nil }
+        }
     }
+}
+
+// MARK: - Note list
+
+private struct PopoverListView: View {
+    let model: AppModel
+    let state: PopoverState
+    let openInApp: (URL?) -> Void
+    let openSettings: () -> Void
+
+    @State private var highlighted: URL?
+    @FocusState private var listFocused: Bool
+
+    private var store: NoteStore { model.store }
+
+    var body: some View {
+        let notes = store.currentWorkspace == nil ? [] : store.recentNotes(limit: 50)
+        Group {
+            if store.currentWorkspace == nil {
+                noWorkspace
+            } else if notes.isEmpty {
+                emptyWorkspace
+            } else {
+                list(notes)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaBar(edge: .top, spacing: 0) { header }
+        .defaultFocus($listFocused, true)
+        .onAppear {
+            // Start in the list (or on the empty state's action), not on the first header control,
+            // so arrows and Return work at once.
+            DispatchQueue.main.async { listFocused = true }
+        }
+    }
+
+    // MARK: Header (glass)
 
     private var header: some View {
-        HStack(spacing: 8) {
-            Menu {
-                ForEach(Array(store.workspaces.enumerated()), id: \.element.id) { i, ws in
-                    Button {
-                        store.currentWorkspaceID = ws.id
-                        state.document = nil
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                if let ws = store.currentWorkspace {
+                    // Custom glass capsule: a `.button`-style Menu label drops the colored dot.
+                    Menu {
+                        WorkspaceMenuItems(model: model)
                     } label: {
-                        Text(i < 9 ? "\(ws.name)   ⌘\(i + 1)" : ws.name)
+                        Text(ws.name).lineLimit(1)
                     }
+                    .menuStyle(.borderlessButton)
+                    .tint(Color(nsColor: Brand.ink))
+                    .fixedSize()
+                    .padding(.leading, 22)
+                    .padding(.trailing, 10)
+                    .frame(height: 28)
+                    .overlay(alignment: .leading) { AccentDot(accent: ws.resolvedAccent).padding(.leading, 11) }
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .help("Switch workspace")
+                    .accessibilityLabel("Workspace: \(ws.name)")
+                } else {
+                    Text("Jot").font(.headline).padding(.leading, 6)
                 }
-            } label: {
-                Label(store.currentWorkspace?.name ?? "No Workspace", systemImage: "folder")
+                Spacer(minLength: 0)
+                if store.currentWorkspace != nil {
+                    newNoteButton
+                }
+                Button { openInApp(nil) } label: {
+                    Image(systemName: "macwindow").frame(width: 16, height: 16)
+                }
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .help("Open in app")
+                .accessibilityLabel("Open in app")
+                Menu {
+                    Button("Settings…", action: openSettings).keyboardShortcut(",")
+                    Divider()
+                    Button("Quit Jot") { NSApp.terminate(nil) }.keyboardShortcut("q")
+                } label: {
+                    Image(systemName: "ellipsis")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .tint(Color(nsColor: Brand.ink))
+                .fixedSize()
+                .frame(width: 28, height: 28)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .help("More")
+                .accessibilityLabel("More")
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            Spacer()
-            Button { openInApp(nil) } label: { Image(systemName: "macwindow") }
-                .buttonStyle(.borderless).help("Open app")
-            Menu {
-                Button("Open App") { openInApp(nil) }
-                Button("Settings…") { openSettings() }
-                Divider()
-                Button("Quit Jot") { NSApp.terminate(nil) }
-            } label: { Image(systemName: "ellipsis.circle") }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .controlSize(.large)
         }
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        .onChange(of: store.currentWorkspaceID) { _, _ in
-            if let d = state.document, d.workspaceID != store.currentWorkspaceID { store.flush(d); state.document = nil }
+        .padding(.horizontal, 12)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
+    }
+
+    private var newNoteButton: some View {
+        Button(action: newNote) {
+            Label("New Note", systemImage: "square.and.pencil")
+                .foregroundStyle(Color(nsColor: Brand.onAccent))
+        }
+        .buttonStyle(.glassProminent)
+        .tint(model.accentColor)   // the one tinted control: the primary action
+        .keyboardShortcut("n")
+        .help("New note in \(store.currentWorkspace?.name ?? "this workspace") (⌘N)")
+    }
+
+    private func newNote() {
+        guard let id = store.currentWorkspaceID else { return }
+        do {
+            state.document = try store.newNoteDocument(inWorkspace: id)
+        } catch {
+            NSSound.beep()
         }
     }
 
-    private func noteBar(_ doc: NoteDocument) -> some View {
-        HStack(spacing: 6) {
-            Button {
-                store.flush(doc)
-                state.document = nil
-            } label: { Image(systemName: "chevron.left") }
-                .buttonStyle(.borderless).help("Back to notes")
-            Text(doc.url.deletingPathExtension().lastPathComponent)
-                .font(.headline).lineLimit(1).truncationMode(.middle)
-            Spacer()
-            Button("Open in app") { openInApp(doc.url) }
-                .controlSize(.small)
-        }
-        .padding(.horizontal, 10).padding(.vertical, 6)
-    }
+    // MARK: List
 
-    @ViewBuilder private var noteList: some View {
-        if let ws = store.currentWorkspace {
-            let tree = store.trees[ws.id] ?? []
-            if tree.isEmpty {
-                ContentUnavailableView("No notes", systemImage: "note.text", description: Text("Create notes in the main window."))
-            } else {
-                List(tree, children: \.children) { node in
-                    switch node {
-                    case .folder(let f):
-                        Label(f.name, systemImage: "folder")
-                    case .note(let n):
-                        Button {
-                            state.document = store.document(for: n.url)
-                        } label: {
-                            Label(n.title, systemImage: "doc.text").frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
+    private func list(_ notes: [NoteSummary]) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    ForEach(notes) { note in
+                        NoteRow(note: note, highlighted: highlighted == note.url, accent: model.accentColor)
+                            .id(note.url)
+                            .onHover { inside in
+                                if inside { highlighted = note.url } else if highlighted == note.url { highlighted = nil }
+                            }
+                            .onTapGesture { open(note.url) }
+                            .accessibilityElement(children: .combine)
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityAction { open(note.url) }
                     }
                 }
-                .listStyle(.sidebar)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
             }
-        } else {
-            ContentUnavailableView {
-                Label("No workspace", systemImage: "folder.badge.plus")
-            } description: {
-                Text("Add a workspace folder in the main window.")
-            } actions: {
-                Button("Open App") { openInApp(nil) }
+            .tint(model.accentColor)
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .focusable()
+            .focused($listFocused)
+            .focusEffectDisabled()
+            .onKeyPress(.downArrow) { move(1, in: notes, proxy); return .handled }
+            .onKeyPress(.upArrow) { move(-1, in: notes, proxy); return .handled }
+            .onKeyPress(.return) {
+                guard let h = highlighted else { return .ignored }
+                open(h); return .handled
             }
+
         }
+    }
+
+    private func move(_ delta: Int, in notes: [NoteSummary], _ proxy: ScrollViewProxy) {
+        guard !notes.isEmpty else { return }
+        let i = highlighted.flatMap { h in notes.firstIndex { $0.url == h } }
+        let next = i.map { min(max($0 + delta, 0), notes.count - 1) } ?? (delta > 0 ? 0 : notes.count - 1)
+        highlighted = notes[next].url
+        proxy.scrollTo(notes[next].url)
+    }
+
+    private func open(_ url: URL) {
+        state.document = store.document(for: url)
+    }
+
+    // MARK: Empty states
+
+    private var noWorkspace: some View {
+        ContentUnavailableView {
+            Label("No Workspace", systemImage: "folder.badge.plus")
+        } description: {
+            Text("Open Jot to choose a folder for your notes.")
+        } actions: {
+            Button { openInApp(nil) } label: {
+                Text("Open Jot").foregroundStyle(Color(nsColor: Brand.onAccent))
+            }
+                .buttonStyle(.borderedProminent)
+                .tint(model.accentColor)
+                .focused($listFocused)
+        }
+    }
+
+    private var emptyWorkspace: some View {
+        ContentUnavailableView {
+            Label("No Notes Yet", systemImage: "note.text")
+        } description: {
+            Text("Notes in \(store.currentWorkspace?.name ?? "this workspace") appear here, newest first.")
+        } actions: {
+            Button(action: newNote) {
+                Text("New Note").foregroundStyle(Color(nsColor: Brand.onAccent))
+            }
+                .buttonStyle(.borderedProminent)
+                .tint(model.accentColor)
+                .focused($listFocused)
+        }
+    }
+}
+
+/// One recent note: title and date, then a one-line snippet. Hover or arrow-key selection
+/// draws a soft accent fill.
+private struct NoteRow: View {
+    let note: NoteSummary
+    let highlighted: Bool
+    let accent: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(note.title.isEmpty ? "Untitled" : note.title)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Color(nsColor: Brand.ink))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(NoteDateFormat.string(for: note.modified))
+                    .font(.caption)
+                    .foregroundStyle(Color(nsColor: Brand.inkSecondary))
+                    .monospacedDigit()
+                    .layoutPriority(1)
+            }
+            Text(snippetLine)
+                .font(.callout)
+                .foregroundStyle(Color(nsColor: Brand.inkSecondary))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(highlighted ? accent.opacity(0.14) : .clear)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private var snippetLine: String {
+        let s = note.snippet.isEmpty ? "No additional text" : note.snippet
+        return note.folder.isEmpty ? s : "\(note.folder) — \(s)"
+    }
+}
+
+// MARK: - Note
+
+private struct PopoverNoteView: View {
+    let model: AppModel
+    let document: NoteDocument
+    let back: () -> Void
+    let openInApp: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    Button(action: back) {
+                        Image(systemName: "chevron.left").frame(width: 16, height: 16)
+                    }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                    .keyboardShortcut("[", modifiers: .command)
+                    .help("Back to notes")
+                    .accessibilityLabel("Back to notes")
+                    Text(title)
+                        .font(.headline)
+                        .foregroundStyle(Color(nsColor: Brand.ink))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button(action: openInApp) {
+                        Image(systemName: "macwindow").frame(width: 16, height: 16)
+                    }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                    .help("Open in app")
+                    .accessibilityLabel("Open in app")
+                }
+                .controlSize(.large)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 8)
+            NoteEditorHost(model: model, document: document, isPopover: true, focusOnLoad: true)
+        }
+        .background(Color(nsColor: Brand.paper))
+    }
+
+    /// The first line as typed (the file is renamed to it on save), so a new note's title shows live.
+    private var title: String {
+        let first = document.text.prefix { $0 != "\n" }
+        let t = NoteListing.plain(String(first))
+        return t.isEmpty ? "New Note" : t
     }
 }

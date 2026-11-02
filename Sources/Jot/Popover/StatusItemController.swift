@@ -15,13 +15,14 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private let model: AppModel
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let popover = NSPopover()
+    private var appearanceObservation: NSKeyValueObservation?
     let state = PopoverState()
 
     init(model: AppModel) {
         self.model = model
         super.init()
         if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: "note.text", accessibilityDescription: "Jot")
+            button.image = Self.glyph()
             button.target = self
             button.action = #selector(togglePopover(_:))
         }
@@ -33,6 +34,88 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             model: model, state: state,
             openInApp: { [weak self] url in self?.openInApp(url) },
             openSettings: { [weak self] in self?.openSettings() }))
+        // The status bar button's appearance follows the menu bar, not the app, so the popover
+        // would not inherit Settings → Theme. Mirror the app's effective appearance, live.
+        popover.appearance = NSApp.effectiveAppearance
+        appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] app, _ in
+            MainActor.assumeIsolated { self?.popover.appearance = app.effectiveAppearance }
+        }
+        installTestHook()
+    }
+
+    /// Test hook for runtime checks (only with JOT_DEFAULTS_SUITE): the distributed notification
+    /// `jot.test.togglePopover` with the suite name as object toggles the popover, since
+    /// background UI automation can't click a status item.
+    private func installTestHook() {
+        guard let suite = ProcessInfo.processInfo.environment["JOT_DEFAULTS_SUITE"] else { return }
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("jot.test.togglePopover"),
+                                                            object: suite, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.togglePopover(nil) }
+        }
+        // `jot.test.popoverWindow`: the same popover content in an ordinary window, so background
+        // UI automation (which cannot see popover windows) can look at and drive it.
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("jot.test.popoverWindow"),
+                                                            object: suite, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.showTestWindow() }
+        }
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("jot.test.settings"),
+                                                            object: suite, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.openSettings() }
+        }
+        // `jot.test.backdrop`: a plain window right under the shown popover; capturing it shows the
+        // popover composited on top (automation can't capture the popover window itself).
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("jot.test.backdrop"),
+                                                            object: suite, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.showBackdrop() }
+        }
+    }
+
+    private var backdrop: NSWindow?
+
+    private func showBackdrop() {
+        guard let pw = popover.contentViewController?.view.window, popover.isShown else { return }
+        let frame = pw.frame.insetBy(dx: -24, dy: -24)
+        if backdrop == nil {
+            let w = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+            w.title = "Backdrop (test)"
+            w.isReleasedWhenClosed = false
+            w.backgroundColor = .systemGray
+            backdrop = w
+        }
+        backdrop?.setFrame(frame, display: true)
+        backdrop?.orderFront(nil)
+        pw.orderFront(nil)
+    }
+
+    private var testWindow: NSWindow?
+
+    private func showTestWindow() {
+        if testWindow == nil {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 540),
+                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            w.title = "Popover (test)"
+            w.isReleasedWhenClosed = false
+            w.contentViewController = NSHostingController(rootView: PopoverView(
+                model: model, state: state,
+                openInApp: { [weak self] url in self?.openInApp(url) },
+                openSettings: { [weak self] in self?.openSettings() }))
+            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.flush() }
+            }
+            w.center()
+            testWindow = w
+        }
+        testWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    /// The template glyph from the asset catalog; the SF Symbol when running without it (`swift run`).
+    private static func glyph() -> NSImage? {
+        if let img = NSImage(named: "StatusGlyph") {
+            img.isTemplate = true
+            img.accessibilityDescription = "Jot"
+            return img
+        }
+        return NSImage(systemSymbolName: "note.text", accessibilityDescription: "Jot")
     }
 
     @objc func togglePopover(_ sender: Any?) {
@@ -43,7 +126,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         guard let button = statusItem.button else { return }
         // Activate so the popover's window becomes key and receives typing/shortcuts even in .accessory mode.
         NSApp.activate()
-        popover.appearance = NSApp.appearance   // follow an app-level appearance override if one is set
+        popover.appearance = NSApp.effectiveAppearance
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
     }
@@ -59,7 +142,14 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 
     // Flush pending saves whenever the popover goes away (including click-away).
     func popoverWillClose(_ notification: Notification) { flush() }
-    func popoverDidClose(_ notification: Notification) { flush() }
+    func popoverDidClose(_ notification: Notification) {
+        flush()
+        // An untouched New Note doesn't outlive the popover.
+        if let d = state.document, d.text.isEmpty {
+            model.leavePopoverNote(d)
+            if !FileManager.default.fileExists(atPath: d.url.path) { state.document = nil }
+        }
+    }
 
     private func flush() {
         if let d = state.document { model.store.flush(d) }
@@ -71,9 +161,16 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         model.openInMainWindow(url)
     }
 
+    /// Opens the SwiftUI Settings scene by performing the app menu's own "Settings…" item
+    /// (`showSettingsWindow:` sent directly is ignored by SwiftUI on macOS 14+). Works without the
+    /// main window, also in .accessory mode.
     private func openSettings() {
         closePopover()
-        model.showMainWindow()
-        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+        NSApp.activate()
+        let appMenu = NSApp.mainMenu?.items.first?.submenu
+        if let item = appMenu?.items.first(where: { $0.keyEquivalent == "," && $0.keyEquivalentModifierMask == .command }),
+           let index = appMenu?.index(of: item) {
+            appMenu?.performActionForItem(at: index)
+        }
     }
 }

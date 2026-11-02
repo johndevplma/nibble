@@ -19,6 +19,8 @@ public final class NoteStore {
     @ObservationIgnored private var renameTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var states: [UUID: WorkspaceState] = [:]
     @ObservationIgnored private var watcher: FileWatcher?
+    /// Paths made by `newNoteDocument` that may be discarded while still empty.
+    @ObservationIgnored private var freshNotes: Set<String> = []
     @ObservationIgnored private let fm = FileManager.default
 
     private enum Keys {
@@ -248,7 +250,22 @@ public final class NoteStore {
     /// Its file name follows the first line once typed (debounced, or on flush).
     public func newNoteDocument(inWorkspace id: UUID) throws -> NoteDocument {
         guard let ws = workspaces.first(where: { $0.id == id }) else { throw StoreError.notFound(URL(fileURLWithPath: "/")) }
-        return document(for: try createNote(inFolder: ws.url))
+        let doc = document(for: try createNote(inFolder: ws.url))
+        freshNotes.insert(doc.url.path)
+        return doc
+    }
+
+    /// Removes a note made by `newNoteDocument` if nothing was ever written to it (backing out of
+    /// New Note). Returns true when the note was removed. Any other note is left alone.
+    @discardableResult
+    public func discardIfUntouched(_ doc: NoteDocument) -> Bool {
+        guard freshNotes.remove(doc.url.path) != nil else { return false }
+        guard doc.text.isEmpty, !doc.isDirty,
+              let attrs = try? fm.attributesOfItem(atPath: doc.url.path), (attrs[.size] as? Int) == 0 else { return false }
+        try? fm.removeItem(at: doc.url)
+        if documents[doc.url.path] === doc { documents[doc.url.path] = nil }
+        refresh(containing: doc.url)
+        return true
     }
 
     public func createFolder(inFolder folder: URL, name: String) throws -> URL {
