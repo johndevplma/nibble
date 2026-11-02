@@ -2,11 +2,14 @@ import Foundation
 
 public enum Collapse {
     /// Line indexes of the children of the item at `index`: following non-blank lines indented deeper.
+    /// Pass lines parsed with block context (`MarkdownParser.parseDocument`): a list-looking line
+    /// inside a code block is not an item, and code lines are never children (a fence sits at
+    /// column 0, so a scan from an item above it always stops there).
     public static func children(of index: Int, in lines: [ParsedLine]) -> Range<Int>? {
-        guard index < lines.count, lines[index].isListItem else { return nil }
+        guard index < lines.count, lines[index].isListItem, !lines[index].isCode else { return nil }
         let base = lines[index].indentLength
         var j = index + 1
-        while j < lines.count, !lines[j].isBlank, lines[j].indentLength > base { j += 1 }
+        while j < lines.count, !lines[j].isBlank, !lines[j].isCode, lines[j].indentLength > base { j += 1 }
         return j > index + 1 ? (index + 1)..<j : nil
     }
 
@@ -48,14 +51,16 @@ public enum InlineReveal {
         return NSIntersectionRange(spanRange, selection).length > 0
     }
 
-    /// Absolute delimiter ranges to hide for one line: inline delimiters plus a heading's `# `/`## `.
-    /// A heading marker is revealed when the selection touches [lineStart, lineStart + markerLength]
-    /// (caret at either edge or inside it, or a selection overlapping it), so Backspace at the
-    /// content start always deletes a visible character.
+    /// Absolute delimiter ranges to hide for one line: inline delimiters plus a heading's `# `/`## `
+    /// or a quote's `> `. A heading / quote marker is revealed when the selection touches
+    /// [lineStart, lineStart + markerLength] (caret at either edge or inside it, or a selection
+    /// overlapping it), so Backspace at the content start always deletes a visible character.
+    /// Code lines hide nothing.
     public static func hiddenMarkerRanges(_ line: ParsedLine, lineStart: Int, selection: NSRange?) -> [NSRange] {
         var out: [NSRange] = []
-        if let h = line.heading {
-            let abs = NSRange(location: lineStart + h.range.location, length: h.range.length)
+        guard !line.isCode else { return out }
+        for m in [line.heading?.range, line.quote].compactMap({ $0 }) {
+            let abs = NSRange(location: lineStart + m.location, length: m.length)
             if selection.map({ !isRevealed(abs, selection: $0) }) ?? true { out.append(abs) }
         }
         for s in line.spans {

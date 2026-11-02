@@ -12,6 +12,10 @@ final class JotLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     /// Tests can force Increase Contrast; nil = follow the system setting.
     var increaseContrastOverride: Bool?
     var increaseContrast: Bool { increaseContrastOverride ?? NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast }
+    /// Blocks (keyed by their start offset) whose copy button is showing (hover or caret inside).
+    var copyButtonBlocks: Set<Int> = []
+    /// Block whose copy button shows the "copied" check right now.
+    var copiedBlock: Int?
 
     override init() {
         super.init()
@@ -60,6 +64,113 @@ final class JotLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         lineFragmentUsedRect.pointee.size.height = 0
         baselineOffset.pointee = 0
         return true
+    }
+
+    // MARK: Block backgrounds (code panels, quote bars, copy buttons)
+
+    override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        if let storage = textStorage, storage.length > 0 {
+            let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+            let all = NSRange(location: 0, length: storage.length)
+            var drawn = Set<Int>()
+            for key in [NSAttributedString.Key.jotCode, .jotQuote] {
+                storage.enumerateAttribute(key, in: chars) { v, r, _ in
+                    guard v != nil else { return }
+                    var full = r
+                    _ = storage.attribute(key, at: r.location, longestEffectiveRange: &full, in: all)
+                    guard drawn.insert(full.location).inserted else { return }
+                    if key == .jotCode {
+                        let panel = codePanelRect(full, origin: origin)
+                        colors.codePanel.setFill()
+                        NSBezierPath(roundedRect: panel, xRadius: 6, yRadius: 6).fill()
+                    } else {
+                        let bar = quoteBarRect(full, origin: origin)
+                        (increaseContrast ? colors.secondaryInk : colors.quoteBar).setFill()
+                        NSBezierPath(roundedRect: bar, xRadius: 1.5, yRadius: 1.5).fill()
+                    }
+                    if copyButtonBlocks.contains(full.location) {
+                        drawCopyButton(in: copyButtonRect(full, code: key == .jotCode, origin: origin), copied: copiedBlock == full.location)
+                    }
+                }
+            }
+        }
+        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+    }
+
+    /// The text column in view coordinates (x range only meaningful).
+    func columnRect(origin: NSPoint) -> (minX: CGFloat, maxX: CGFloat) {
+        guard let c = textContainers.first else { return (origin.x, origin.x) }
+        return (origin.x + c.lineFragmentPadding, origin.x + c.size.width - c.lineFragmentPadding)
+    }
+
+    /// Vertical extent (view coordinates) of the lines in `range`, without the paragraph spacing
+    /// before the first line and after the last one.
+    func blockVerticalExtent(_ range: NSRange, origin: NSPoint) -> (minY: CGFloat, maxY: CGFloat) {
+        guard let storage = textStorage, range.length > 0 else { return (origin.y, origin.y) }
+        let g = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        guard g.length > 0 else { return (origin.y, origin.y) }
+        let first = lineFragmentRect(forGlyphAt: firstVisibleGlyph(in: g), effectiveRange: nil)
+        let last = lineFragmentRect(forGlyphAt: NSMaxRange(g) - 1, effectiveRange: nil)
+        let before = (storage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle)?.paragraphSpacingBefore ?? 0
+        let after = (storage.attribute(.paragraphStyle, at: NSMaxRange(range) - 1, effectiveRange: nil) as? NSParagraphStyle)?.paragraphSpacing ?? 0
+        var maxY = last.maxY - after
+        // An unclosed block ending in a newline also covers the empty last line.
+        if NSMaxRange(range) == storage.length, storage.string.hasSuffix("\n"), extraLineFragmentRect.height > 0 {
+            maxY = max(maxY, extraLineFragmentRect.maxY)
+        }
+        return (origin.y + first.minY + before, origin.y + maxY)
+    }
+
+    func codePanelRect(_ range: NSRange, origin: NSPoint) -> NSRect {
+        let col = columnRect(origin: origin)
+        let v = blockVerticalExtent(range, origin: origin)
+        let o = EditorTheme.codePanelOutset
+        let bottom = v.maxY + EditorTheme.codePanelBottomPadding
+        return NSRect(x: col.minX - o, y: v.minY, width: col.maxX - col.minX + 2 * o, height: bottom - v.minY)
+    }
+
+    func quoteBarRect(_ range: NSRange, origin: NSPoint) -> NSRect {
+        let col = columnRect(origin: origin)
+        let v = blockVerticalExtent(range, origin: origin)
+        return NSRect(x: col.minX + 1, y: v.minY + 2, width: 3, height: max(0, v.maxY - v.minY - 4))
+    }
+
+    /// First non-null glyph of a range. A hidden marker at a line start (null glyphs) reports the
+    /// previous line's fragment, so line geometry is taken from the first visible glyph instead
+    /// (the line's terminator at worst).
+    func firstVisibleGlyph(in g: NSRange) -> Int {
+        var i = g.location
+        let end = min(NSMaxRange(g), numberOfGlyphs)
+        while i < end - 1, propertyForGlyph(at: i) == .null { i += 1 }
+        return i
+    }
+
+    static let copyButtonSide: CGFloat = 18
+
+    /// Copy button hit/draw rect (view coordinates) for the block starting at `range.location`:
+    /// top-right inside the code panel, or top-right of the text column on a quote's first line.
+    func copyButtonRect(_ range: NSRange, code: Bool, origin: NSPoint) -> NSRect {
+        let side = Self.copyButtonSide
+        if code {
+            let panel = codePanelRect(range, origin: origin)
+            return NSRect(x: panel.maxX - side - 4, y: panel.minY + 3, width: side, height: side)
+        }
+        let col = columnRect(origin: origin)
+        let g = firstVisibleGlyph(in: glyphRange(forCharacterRange: range, actualCharacterRange: nil))
+        let font = (textStorage?.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont) ?? .systemFont(ofSize: 14)
+        let midY = origin.y + baselineY(forGlyphAt: g) - font.xHeight / 2
+        return NSRect(x: col.maxX - side, y: (midY - side / 2).rounded(), width: side, height: side)
+    }
+
+    func drawCopyButton(in rect: NSRect, copied: Bool) {
+        let name = copied ? "checkmark" : "doc.on.doc"
+        let color = copied ? colors.accent : colors.secondaryInk
+        let config = NSImage.SymbolConfiguration(pointSize: 12, weight: copied ? .semibold : .regular)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
+        guard let img = NSImage(systemSymbolName: name, accessibilityDescription: copied ? "Copied" : "Copy")?.withSymbolConfiguration(config) else { return }
+        let s = img.size
+        let r = NSRect(x: rect.midX - s.width / 2, y: rect.midY - s.height / 2, width: s.width, height: s.height)
+        img.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
 
     // MARK: Decorations

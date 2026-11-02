@@ -25,6 +25,13 @@ struct JotApp: App {
                     .keyboardShortcut("i")
                 Button("Strikethrough") { NSApp.sendAction(#selector(NoteTextViewActions.toggleStrikethrough(_:)), to: nil, from: nil) }
                     .keyboardShortcut("x", modifiers: [.command, .shift])
+                Divider()
+                Button("Code Block") { NSApp.sendAction(#selector(NoteTextViewActions.insertCodeBlock(_:)), to: nil, from: nil) }
+                    .keyboardShortcut("c", modifiers: [.command, .option])
+                Button("Quote") { NSApp.sendAction(#selector(NoteTextViewActions.toggleQuote(_:)), to: nil, from: nil) }
+                    .keyboardShortcut("'", modifiers: [.command])
+                Button("Copy Block") { NSApp.sendAction(#selector(NoteTextViewActions.copyBlock(_:)), to: nil, from: nil) }
+                    .keyboardShortcut("c", modifiers: [.command, .option, .shift])
             }
         }
     }
@@ -69,4 +76,7 @@ struct FocusModeCommand: View {
     func toggleBoldface(_ sender: Any?)
     func toggleItalics(_ sender: Any?)
     func toggleStrikethrough(_ sender: Any?)
+    func insertCodeBlock(_ sender: Any?)
+    func toggleQuote(_ sender: Any?)
+    func copyBlock(_ sender: Any?)
 }

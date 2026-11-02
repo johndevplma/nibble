@@ -19,6 +19,24 @@ public final class NoteTextView: NSTextView {
         super.setFrameSize(size)
     }
 
+    /// True while an input method sets or commits marked text (shouldChangeText can't tell that apart from typing).
+    /// (A depth: unmarkText calls setMarkedText itself.)
+    private var markedTextDepth = 0
+    var isSettingMarkedText: Bool { markedTextDepth > 0 }
+
+    public override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        markedTextDepth += 1
+        defer { markedTextDepth -= 1 }
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+    }
+
+    /// Committing composed text is part of the composition too.
+    public override func unmarkText() {
+        markedTextDepth += 1
+        defer { markedTextDepth -= 1 }
+        super.unmarkText()
+    }
+
     public override func insertNewline(_ sender: Any?) {
         if !hasMarkedText(), controller?.handleReturn() == true { return }
         super.insertNewline(sender)
@@ -54,6 +72,9 @@ public final class NoteTextView: NSTextView {
             }
         }
         if mods == [.command, .shift], key == "x" { controller.toggleInline(.strikethrough); return true }
+        if mods == [.command, .option], key == "c" { controller.insertCodeBlock(); return true }
+        if mods == .command, key == "'" { controller.insertQuote(); return true }
+        if mods == [.command, .option, .shift], key == "c" { controller.copyBlockAtCaret(); return true }
         if mods == [.command, .shift], key == "z" { undoManager?.redo(); return true }
         return super.performKeyEquivalent(with: event)
     }
@@ -63,6 +84,50 @@ public final class NoteTextView: NSTextView {
     @objc public func toggleItalics(_ sender: Any?) { controller?.toggleInline(.italic) }
     @objc public func toggleStrikethrough(_ sender: Any?) { controller?.toggleInline(.strikethrough) }
     public override func underline(_ sender: Any?) {}
+    @objc public func insertCodeBlock(_ sender: Any?) { controller?.insertCodeBlock() }
+    @objc public func toggleQuote(_ sender: Any?) { controller?.insertQuote() }
+    @objc public func copyBlock(_ sender: Any?) { controller?.copyBlockAtCaret() }
+
+    public override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(copyBlock(_:)) { return controller?.canCopyBlockAtCaret ?? false }
+        if item.action == #selector(insertCodeBlock(_:)) || item.action == #selector(toggleQuote(_:)) { return isEditable }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    // MARK: VoiceOver
+
+    public override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        var actions = super.accessibilityCustomActions() ?? []
+        if let c = controller, let t = c.copyTarget(at: selectedRange().location) {
+            let name = t.kind == .code ? "Copy code block" : "Copy quote"
+            actions.append(NSAccessibilityCustomAction(name: name) { [weak c] in c?.copyBlockAtCaret() ?? false })
+        }
+        return actions
+    }
+
+    // MARK: Hover (copy buttons)
+
+    private var hoverArea: NSTrackingArea?
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let a = hoverArea { removeTrackingArea(a) }
+        let a = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(a)
+        hoverArea = a
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        let p = convert(event.locationInWindow, from: nil)
+        controller?.hover(at: p)
+        if controller?.isOnCopyButton(p) == true { NSCursor.pointingHand.set() }
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        controller?.hover(at: nil)
+    }
 
     // MARK: Plain-text paste
 
@@ -72,8 +137,9 @@ public final class NoteTextView: NSTextView {
 
     func pastePlain() {
         guard let s = NSPasteboard.general.string(forType: .string) else { return }
-        let clean = MarkdownEditing.sanitizePaste(s)
         let r = selectedRange()
+        // Into a code block: verbatim (line endings only); elsewhere tabs become indent units.
+        let clean = MarkdownEditing.sanitizePaste(s, inCode: controller?.isInCode(r.location) ?? false)
         if shouldChangeText(in: r, replacementString: clean) {
             textStorage?.replaceCharacters(in: r, with: clean)
             didChangeText()

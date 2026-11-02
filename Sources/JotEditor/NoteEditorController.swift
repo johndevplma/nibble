@@ -33,6 +33,13 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
     private var isAutoFormatting = false
     private var lastRevealRange = NSRange(location: 0, length: 0)
     private var lastCollapsed: [CollapsedLine] = []
+    /// Number of ``` lines after the last restyle; a change (or an edit on such a line) restyles
+    /// from the edit to the end of the document, since a fence changes every line after it.
+    private var lastFenceCount = 0
+    /// Copy buttons: the block under the pointer and the block holding the caret (keys = block start).
+    private var hoverPoint: NSPoint?
+    private var copiedTimer: Timer?
+    static let copiedDuration: TimeInterval = 1.2
 
     public var theme: EditorTheme {
         get { styler.theme }
@@ -175,9 +182,8 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
     private func applyCollapsed(_ entries: [CollapsedLine]) {
         guard !entries.isEmpty else { return }
         let ns = storage.string as NSString
-        let infos = TextLines.lines(in: ns)
+        let (infos, parsed) = MarkdownParser.parseDocument(ns)
         let texts = infos.map { ns.substring(with: $0.range) }
-        let parsed = texts.map { MarkdownParser.parse($0) }
         for i in Collapse.resolve(entries, lineTexts: texts, parsed: parsed) {
             storage.addAttribute(.jotCollapsed, value: true, range: infos[i].enclosingRange)
         }
@@ -186,7 +192,9 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
     func restyleAll() {
         styler.styleAll(storage, selection: textView.selectedRange())
         styler.refreshFolds(storage)
-        textView.typingAttributes = baseTypingAttributes
+        lastFenceCount = CodeBlocks.fenceCandidates(in: storage.string as NSString).count
+        updateTypingAttributes()
+        updateCopyButtons()
         lastRevealRange = revealLines(for: textView.selectedRange())
         updateScrollPastEnd()
     }
@@ -263,8 +271,131 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
 
     public func toggleInline(_ style: InlineStyle) {
         guard textView.isEditable, !textView.hasMarkedText() else { return }
+        // Code is literal: no inline toggles there.
+        let sel = textView.selectedRange()
+        if isInCode(sel.location) || (sel.length > 0 && isInCode(NSMaxRange(sel) - 1)) { NSSound.beep(); return }
         guard let r = MarkdownEditing.toggleInline(style, in: storage.string as NSString, selection: textView.selectedRange()) else { NSSound.beep(); return }
         apply(r, actionName: style == .bold ? "Bold" : style == .italic ? "Italic" : "Strikethrough")
+    }
+
+    // MARK: Code blocks and quotes
+
+    /// Whether the line containing `location` belongs to a fenced code block (fences included).
+    public func isInCode(_ location: Int) -> Bool {
+        CodeBlocks.role(at: location, in: storage.string as NSString) != nil
+    }
+
+    /// Format → Code Block (⌥⌘C): fences around the selected lines, or an empty block.
+    public func insertCodeBlock() {
+        guard textView.isEditable, !textView.hasMarkedText() else { return }
+        guard let r = MarkdownEditing.insertCodeBlock(in: storage.string as NSString, selection: textView.selectedRange()) else { NSSound.beep(); return }
+        apply(r, actionName: "Code Block")
+        textView.scrollRangeToVisible(textView.selectedRange())
+    }
+
+    /// Format → Quote (⌘'): toggles `> ` on the selected lines.
+    public func insertQuote() {
+        guard textView.isEditable, !textView.hasMarkedText() else { return }
+        guard let r = MarkdownEditing.toggleQuote(in: storage.string as NSString, selection: textView.selectedRange()) else { NSSound.beep(); return }
+        apply(r, actionName: "Quote")
+    }
+
+    func updateTypingAttributes() {
+        let sel = textView.selectedRange()
+        textView.typingAttributes = isInCode(sel.location) ? styler.codeTypingAttributes() : baseTypingAttributes
+    }
+
+    // MARK: Copy buttons
+
+    /// The copy target (code block or quote) of the block containing `location`.
+    public func copyTarget(at location: Int) -> BlockCopyTarget? {
+        guard storage.length > 0 else { return nil }
+        return BlockCopy.target(at: location, in: storage.string as NSString)
+    }
+
+    /// Copy button rect (view coordinates) of a block.
+    func copyButtonRect(for t: BlockCopyTarget) -> NSRect {
+        // Non-contiguous layout: positions are provisional until the text before the block is laid out.
+        layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: min(NSMaxRange(t.range), storage.length)))
+        return layout.copyButtonRect(t.range, code: t.kind == .code, origin: textView.textContainerOrigin)
+    }
+
+    /// The block whose lines are under `point` (view coordinates), if any.
+    func copyTarget(atPoint point: NSPoint) -> BlockCopyTarget? {
+        guard storage.length > 0, let container = textView.textContainer else { return nil }
+        let origin = textView.textContainerOrigin
+        let cp = NSPoint(x: point.x - origin.x, y: point.y - origin.y)
+        let g = layout.glyphIndex(for: cp, in: container)
+        let frag = layout.lineFragmentRect(forGlyphAt: g, effectiveRange: nil)
+        guard cp.y >= frag.minY, cp.y <= frag.maxY else { return nil }
+        return copyTarget(at: layout.characterIndexForGlyph(at: g))
+    }
+
+    /// Copies a block's text to the general pasteboard and shows the check for a moment.
+    @discardableResult
+    func copyBlock(_ t: BlockCopyTarget) -> Bool {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(t.text, forType: .string)
+        layout.copiedBlock = t.range.location
+        layout.copyButtonBlocks.insert(t.range.location)
+        textView.setNeedsDisplay(copyButtonRect(for: t).insetBy(dx: -2, dy: -2))
+        copiedTimer?.invalidate()
+        let t2 = Timer(timeInterval: Self.copiedDuration, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.clearCopied() }
+        }
+        RunLoop.main.add(t2, forMode: .common)
+        copiedTimer = t2
+        NSAccessibility.post(element: textView, notification: .announcementRequested,
+                             userInfo: [.announcement: "Copied", .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        return true
+    }
+
+    func clearCopied() {
+        copiedTimer?.invalidate(); copiedTimer = nil
+        layout.copiedBlock = nil
+        updateCopyButtons(force: true)
+    }
+
+    /// Format → Copy Block: copies the code block / quote holding the caret. False (beep) outside one.
+    @discardableResult
+    public func copyBlockAtCaret() -> Bool {
+        guard let t = copyTarget(at: textView.selectedRange().location) else { NSSound.beep(); return false }
+        return copyBlock(t)
+    }
+
+    public var canCopyBlockAtCaret: Bool { copyTarget(at: textView.selectedRange().location) != nil }
+
+    /// Pointer moved over the text view (nil = left it).
+    func hover(at point: NSPoint?) {
+        hoverPoint = point
+        updateCopyButtons()
+    }
+
+    /// Whether `point` is on a showing copy button.
+    func isOnCopyButton(_ point: NSPoint) -> Bool {
+        guard let t = copyTarget(atPoint: point), layout.copyButtonBlocks.contains(t.range.location) else { return false }
+        return copyButtonRect(for: t).contains(point)
+    }
+
+    /// Recomputes which blocks show their copy button (hover + caret) and redraws only those rects.
+    func updateCopyButtons(force: Bool = false) {
+        var targets: [BlockCopyTarget] = []
+        if let p = hoverPoint, let t = copyTarget(atPoint: p) { targets.append(t) }
+        if let t = copyTarget(at: textView.selectedRange().location), !targets.contains(t) { targets.append(t) }
+        var want = Set(targets.map(\.range.location))
+        if let c = layout.copiedBlock { want.insert(c) }
+        guard force || want != layout.copyButtonBlocks else { return }
+        let old = layout.copyButtonBlocks
+        layout.copyButtonBlocks = want
+        for key in old.union(want) where key < storage.length {
+            if let t = copyTarget(at: key), t.range.location == key {
+                textView.setNeedsDisplay(copyButtonRect(for: t).insetBy(dx: -2, dy: -2))
+            } else {
+                textView.needsDisplay = true
+            }
+        }
+        textView.window?.invalidateCursorRects(for: textView)
     }
 
     // MARK: Clicks
@@ -279,7 +410,10 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         guard cp.y >= lineGlyphs.minY, cp.y <= lineGlyphs.maxY else { return false }
         let ci = layout.characterIndexForGlyph(at: g)
         let ns = storage.string as NSString
+        // Copy button of a code block / quote (doesn't move the caret or edit text).
+        if isOnCopyButton(point), let t = copyTarget(atPoint: point) { copyBlock(t); return true }
         let line = TextLines.lineRange(in: ns, at: min(ci, ns.length))
+        guard CodeBlocks.role(at: line.range.location, in: ns) == nil else { return false }  // code is literal
         let parsed = MarkdownParser.parse(ns.substring(with: line.range) as NSString)
         guard let m = parsed.marker else { return false }
         let markerStart = line.range.location + m.range.location
@@ -446,6 +580,7 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
 
     public func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
         guard !isAutoFormatting else { return true }
+        if handleSlashCommand(affectedCharRange, replacementString) { return false }
         // Never edit hidden (collapsed) text invisibly: expand and refuse this one edit.
         for f in styler.foldedRuns(storage) where NSIntersectionRange(f, affectedCharRange).length > 0 {
             if !(affectedCharRange.location <= f.location && NSMaxRange(affectedCharRange) >= NSMaxRange(f)) {
@@ -464,6 +599,30 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         return true
     }
 
+    /// Slash commands: a Space / Return about to be inserted at the end of a `/code` or `/quote`
+    /// line (any insertion path: keys, accessibility, insertText) is refused and the command is
+    /// replaced instead, as a single undoable edit, so ⌘Z gives back exactly `/code`.
+    /// Not inside code, not on the title line, never while an input method is composing.
+    func handleSlashCommand(_ range: NSRange, _ replacement: String?) -> Bool {
+        guard let r = replacement, r == "\n" || r == " ", range.length == 0,
+              !textView.hasMarkedText(), !textView.isSettingMarkedText else { return false }
+        let ns = storage.string as NSString
+        let line = TextLines.lineRange(in: ns, at: range.location)
+        guard line.range.location > 0, range.location == NSMaxRange(line.range), line.range.length <= 6,
+              MarkdownEditing.slashCommand(named: ns.substring(with: line.range)) != nil else { return false }
+        // Evaluate as if the character were inserted (the core rule owns the details).
+        let after = ns.replacingCharacters(in: range, with: r) as NSString
+        guard let edit = MarkdownEditing.slashCommandEdit(in: after, insertedAt: range.location, inserted: r) else { return false }
+        // The same edit expressed on the current text: the inserted char isn't there yet.
+        var e = edit.edits[0]
+        e.range.length -= 1
+        isAutoFormatting = true
+        apply(EditResult(edits: [e], selection: edit.selection), actionName: nil)
+        isAutoFormatting = false
+        textView.scrollRangeToVisible(textView.selectedRange())
+        return true
+    }
+
     public func textDidChange(_ notification: Notification) { textDidChangeInternal() }
 
     func textDidChangeInternal() {
@@ -472,14 +631,17 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
             isAutoFormatting = true
             let sel = textView.selectedRange()
             var ns = storage.string as NSString
-            if let norm = MarkdownEditing.checkboxNormalization(in: ns, selection: sel) {
-                apply(norm, actionName: nil)
-                ns = storage.string as NSString
-            }
-            let around = TextLines.lineRange(in: ns, at: min(textView.selectedRange().location, ns.length)).enclosingRange
-            let renum = MarkdownEditing.renumberEdits(in: ns, touching: around)
-            if !renum.isEmpty {
-                apply(EditResult(edits: renum, selection: MarkdownEditing.mapSelection(textView.selectedRange(), through: renum)), actionName: nil)
+            // Code is literal: no checkbox normalization or renumbering there.
+            if !isInCode(sel.location) {
+                if let norm = MarkdownEditing.checkboxNormalization(in: ns, selection: sel) {
+                    apply(norm, actionName: nil)
+                    ns = storage.string as NSString
+                }
+                let around = TextLines.lineRange(in: ns, at: min(textView.selectedRange().location, ns.length)).enclosingRange
+                let renum = MarkdownEditing.renumberEdits(in: ns, touching: around)
+                if !renum.isEmpty {
+                    apply(EditResult(edits: renum, selection: MarkdownEditing.mapSelection(textView.selectedRange(), through: renum)), actionName: nil)
+                }
             }
             isAutoFormatting = false
             restylePending()
@@ -489,6 +651,7 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         document?.setText(storage.string, from: self)
         notifyCollapsedIfChanged()
         updateScrollPastEnd()
+        updateCopyButtons()
     }
 
     func restylePending() {
@@ -503,9 +666,13 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         let endLine = TextLines.lineRange(in: ns, at: end)
         end = NSMaxRange(endLine.enclosingRange)
         if end < ns.length { end = NSMaxRange(TextLines.lineRange(in: ns, at: end).enclosingRange) }
+        // Block context: adding, removing or editing a ``` line changes every line after it.
+        let fences = CodeBlocks.fenceCandidates(in: ns)
+        if fences.count != lastFenceCount || fences.contains(where: { $0 >= start && $0 <= end }) { end = ns.length }
+        lastFenceCount = fences.count
         styler.style(storage, lineRange: NSRange(location: start, length: end - start), selection: textView.selectedRange())
         styler.refreshFolds(storage)
-        textView.typingAttributes = baseTypingAttributes
+        updateTypingAttributes()
     }
 
     public func textView(_ textView: NSTextView, willChangeSelectionFromCharacterRange old: NSRange, toCharacterRange new: NSRange) -> NSRange {
@@ -522,7 +689,8 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         let newLines = revealLines(for: sel)
         styler.updateReveal(storage, lines: NSUnionRange(lastRevealRange, newLines), selection: sel)
         lastRevealRange = newLines
-        textView.typingAttributes = baseTypingAttributes
+        updateTypingAttributes()
+        updateCopyButtons()
     }
 
     func revealLines(for sel: NSRange) -> NSRange {
@@ -546,5 +714,11 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         textView.setFrameSize(textView.frame.size)
     }
 
-    func addControlCursorRects() {}
+    func addControlCursorRects() {
+        for key in layout.copyButtonBlocks where key < storage.length {
+            if let t = copyTarget(at: key), t.range.location == key {
+                textView.addCursorRect(copyButtonRect(for: t), cursor: .pointingHand)
+            }
+        }
+    }
 }
