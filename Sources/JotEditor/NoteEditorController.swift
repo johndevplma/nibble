@@ -1,0 +1,455 @@
+import AppKit
+import JotCore
+
+/// What the editor needs from a note. `NoteDocument` conforms; tests use fakes.
+@MainActor public protocol EditorDocument: AnyObject {
+    var text: String { get }
+    func setText(_ text: String, from source: AnyObject?)
+    func addObserver(_ owner: AnyObject, _ handler: @escaping (String) -> Void) -> UUID
+    func removeObserver(_ token: UUID)
+}
+
+extension NoteDocument: EditorDocument {}
+
+/// Owns one TextKit 1 stack (storage → JotLayoutManager → container → NoteTextView) and
+/// implements all editor behavior. The main window and the popover each own one.
+@MainActor
+public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcurrency NSTextStorageDelegate {
+    public let scrollView = NSScrollView()
+    public let textView: NoteTextView
+    let storage = NSTextStorage()
+    let layout = JotLayoutManager()
+    public let styler: MarkdownStyler
+
+    /// Main window: true. Popover: false.
+    public var scrollPastEnd: Bool { didSet { updateScrollPastEnd() } }
+    /// Called when the set of collapsed items changes (user toggle or line shift). nil = view-only collapsing.
+    public var onCollapsedChange: (([CollapsedLine]) -> Void)?
+
+    public private(set) var document: EditorDocument?
+    private var observerToken: UUID?
+    private var undo = UndoManager()
+    private var pendingEdited: NSRange?
+    private var isAutoFormatting = false
+    private var lastRevealRange = NSRange(location: 0, length: 0)
+    private var lastCollapsed: [CollapsedLine] = []
+
+    public var theme: EditorTheme {
+        get { styler.theme }
+        set { guard newValue != styler.theme else { return }; styler.theme = newValue; restyleAll() }
+    }
+
+    public init(theme: EditorTheme = .default, scrollPastEnd: Bool) {
+        styler = MarkdownStyler(theme: theme)
+        self.scrollPastEnd = scrollPastEnd
+        storage.addLayoutManager(layout)
+        let container = NSTextContainer(size: NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        // Wide padding = a gutter inside the container where disclosure triangles can draw (insets are clipped).
+        container.lineFragmentPadding = 20
+        layout.addTextContainer(container)
+        textView = NoteTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 300), textContainer: container)
+        super.init()
+        storage.delegate = self
+        let tv = textView
+        tv.controller = self
+        tv.delegate = self
+        tv.isRichText = false
+        tv.importsGraphics = false
+        tv.usesFontPanel = false
+        tv.allowsUndo = true
+        tv.isAutomaticQuoteSubstitutionEnabled = false
+        tv.isAutomaticDashSubstitutionEnabled = false
+        tv.isAutomaticTextReplacementEnabled = false
+        tv.isAutomaticLinkDetectionEnabled = false
+        tv.smartInsertDeleteEnabled = false
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.autoresizingMask = [.width]
+        tv.minSize = .zero
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.textContainerInset = NSSize(width: 6, height: 14)
+        tv.drawsBackground = true
+        tv.backgroundColor = .textBackgroundColor
+        tv.insertionPointColor = .controlAccentColor
+        tv.typingAttributes = baseTypingAttributes
+        scrollView.documentView = tv
+        scrollView.contentView.postsFrameChangedNotifications = true
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = .textBackgroundColor
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(scrollFrameChanged), name: NSView.frameDidChangeNotification, object: scrollView)
+        updateScrollPastEnd()
+    }
+
+    deinit {
+        if let t = observerToken, let d = document { MainActor.assumeIsolated { d.removeObserver(t) } }
+    }
+
+    var baseTypingAttributes: [NSAttributedString.Key: Any] {
+        [.font: theme.font, .foregroundColor: NSColor.labelColor, .paragraphStyle: styler.paragraphStyle(headIndent: 0)]
+    }
+
+    // MARK: Loading
+
+    /// Binds to a document. `collapsed` is the saved collapse state (applied in both editors).
+    public func load(_ doc: EditorDocument?, collapsed: [CollapsedLine] = []) {
+        if let t = observerToken { document?.removeObserver(t); observerToken = nil }
+        document = doc
+        undo = UndoManager()
+        isAutoFormatting = true
+        storage.beginEditing()
+        storage.setAttributedString(NSAttributedString(string: doc?.text ?? ""))
+        applyCollapsed(collapsed)
+        storage.endEditing()
+        isAutoFormatting = false
+        pendingEdited = nil
+        restyleAll()
+        lastCollapsed = currentCollapsedLines()
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        textView.isEditable = doc != nil
+        if let doc {
+            observerToken = doc.addObserver(self) { [weak self] text in self?.applyExternal(text) }
+        }
+        textView.scrollToBeginningOfDocument(nil)
+    }
+
+    private func applyCollapsed(_ entries: [CollapsedLine]) {
+        guard !entries.isEmpty else { return }
+        let ns = storage.string as NSString
+        let infos = TextLines.lines(in: ns)
+        let texts = infos.map { ns.substring(with: $0.range) }
+        let parsed = texts.map { MarkdownParser.parse($0) }
+        for i in Collapse.resolve(entries, lineTexts: texts, parsed: parsed) {
+            storage.addAttribute(.jotCollapsed, value: true, range: infos[i].enclosingRange)
+        }
+    }
+
+    func restyleAll() {
+        styler.styleAll(storage, selection: textView.selectedRange())
+        styler.refreshFolds(storage)
+        textView.typingAttributes = baseTypingAttributes
+        lastRevealRange = revealLines(for: textView.selectedRange())
+        updateScrollPastEnd()
+    }
+
+    // MARK: External text (other editor, disk reload, store edits)
+
+    func applyExternal(_ text: String) {
+        let old = storage.string as NSString
+        let new = text as NSString
+        guard old as String != text else { return }
+        // Minimal replacement: common prefix/suffix.
+        var p = 0
+        let minLen = min(old.length, new.length)
+        while p < minLen, old.character(at: p) == new.character(at: p) { p += 1 }
+        var s = 0
+        while s < minLen - p, old.character(at: old.length - 1 - s) == new.character(at: new.length - 1 - s) { s += 1 }
+        let range = NSRange(location: p, length: old.length - p - s)
+        let repl = new.substring(with: NSRange(location: p, length: new.length - p - s))
+        let edit = TextEdit(range: range, replacement: repl)
+        let sel = MarkdownEditing.mapSelection(textView.selectedRange(), through: [edit])
+        isAutoFormatting = true
+        apply(EditResult(edits: [edit], selection: sel), actionName: nil, viaTextView: textView.isEditable)
+        isAutoFormatting = false
+    }
+
+    // MARK: Editing primitives
+
+    /// Applies edits as one undoable change through the text view.
+    func apply(_ r: EditResult, actionName: String?, viaTextView: Bool = true) {
+        guard !r.edits.isEmpty else { textView.setSelectedRange(r.selection); return }
+        let sorted = r.edits.sorted { $0.range.location > $1.range.location }
+        if viaTextView {
+            guard textView.shouldChangeText(inRanges: r.edits.map { NSValue(range: $0.range) }, replacementStrings: r.edits.map(\.replacement)) else { return }
+        }
+        storage.beginEditing()
+        for e in sorted { storage.replaceCharacters(in: e.range, with: e.replacement) }
+        storage.endEditing()
+        if viaTextView { textView.didChangeText() } else { textDidChangeInternal() }
+        let len = storage.length
+        textView.setSelectedRange(NSRange(location: min(r.selection.location, len), length: min(r.selection.length, len - min(r.selection.location, len))))
+        if let actionName { undo.setActionName(actionName) }
+    }
+
+    func handleReturn() -> Bool {
+        let ns = storage.string as NSString
+        let sel = textView.selectedRange()
+        guard var r = MarkdownEditing.returnEdit(in: ns, selection: sel) else { return false }
+        // Return at the end of a collapsed item: add the new item after its hidden children.
+        if r.edits.count == 1, r.edits[0].range.length == 0, r.edits[0].replacement.hasPrefix("\n") {
+            let line = TextLines.lineRange(in: ns, at: sel.location)
+            if sel.location == NSMaxRange(line.range), storage.length > 0,
+               storage.attribute(.jotCollapsed, at: min(line.range.location, storage.length - 1), effectiveRange: nil) != nil,
+               let kids = MarkdownStyler.childrenRange(ns, parent: line) {
+                var end = NSMaxRange(kids)
+                var ins = r.edits[0].replacement
+                if end > 0, ns.character(at: end - 1) == 0x0A { end -= 1 }  // insert before the last child's newline
+                else { ins = r.edits[0].replacement }
+                r = EditResult(edits: [TextEdit(range: NSRange(location: end, length: 0), replacement: ins)],
+                               selection: NSRange(location: end + (ins as NSString).length, length: 0))
+            }
+        }
+        apply(r, actionName: nil)
+        textView.scrollRangeToVisible(textView.selectedRange())
+        return true
+    }
+
+    func handleIndent(outdent: Bool) -> Bool {
+        let ns = storage.string as NSString
+        let sel = textView.selectedRange()
+        let r = outdent ? MarkdownEditing.outdent(in: ns, selection: sel) : MarkdownEditing.indent(in: ns, selection: sel)
+        apply(r, actionName: outdent ? "Outdent" : "Indent")
+        return true  // Tab never inserts a tab character
+    }
+
+    public func toggleInline(_ style: InlineStyle) {
+        guard textView.isEditable, !textView.hasMarkedText() else { return }
+        guard let r = MarkdownEditing.toggleInline(style, in: storage.string as NSString, selection: textView.selectedRange()) else { NSSound.beep(); return }
+        apply(r, actionName: style == .bold ? "Bold" : style == .italic ? "Italic" : "Strikethrough")
+    }
+
+    // MARK: Clicks
+
+    /// Character index of a click if it lands on a marker / disclosure control.
+    func handleClick(at point: NSPoint) -> Bool {
+        guard storage.length > 0, let container = textView.textContainer else { return false }
+        let origin = textView.textContainerOrigin
+        let cp = NSPoint(x: point.x - origin.x, y: point.y - origin.y)
+        let g = layout.glyphIndex(for: cp, in: container)
+        let lineGlyphs = layout.lineFragmentRect(forGlyphAt: g, effectiveRange: nil)
+        guard cp.y >= lineGlyphs.minY, cp.y <= lineGlyphs.maxY else { return false }
+        let ci = layout.characterIndexForGlyph(at: g)
+        let ns = storage.string as NSString
+        let line = TextLines.lineRange(in: ns, at: min(ci, ns.length))
+        let parsed = MarkdownParser.parse(ns.substring(with: line.range) as NSString)
+        guard let m = parsed.marker else { return false }
+        let markerStart = line.range.location + m.range.location
+
+        // Disclosure triangle.
+        if storage.attribute(.jotFoldable, at: markerStart, effectiveRange: nil) != nil {
+            let r = layout.foldControlRect(atCharacter: markerStart, origin: origin).insetBy(dx: -4, dy: -4)
+            if r.contains(point) { toggleCollapse(lineAt: line); return true }
+        }
+        // Checkbox.
+        if m.kind.isCheckbox {
+            let mg = layout.glyphRange(forCharacterRange: NSRange(location: markerStart, length: m.range.length), actualCharacterRange: nil)
+            var rect = layout.boundingRect(forGlyphRange: mg, in: container)
+            rect.origin.x += origin.x; rect.origin.y += origin.y
+            if rect.insetBy(dx: -2, dy: -2).contains(point) {
+                toggleCheckbox(lineAt: markerStart)
+                return true
+            }
+        }
+        return false
+    }
+
+    func toggleCheckbox(lineAt location: Int) {
+        guard let e = MarkdownEditing.toggleCheckbox(in: storage.string as NSString, lineAt: location) else { return }
+        let sel = MarkdownEditing.mapSelection(textView.selectedRange(), through: [e])
+        apply(EditResult(edits: [e], selection: sel), actionName: "Toggle Checkbox", viaTextView: true)
+    }
+
+    func toggleCollapse(lineAt line: LineInfo) {
+        let range = line.enclosingRange
+        guard range.length > 0 else { return }
+        let collapsed = storage.attribute(.jotCollapsed, at: range.location, effectiveRange: nil) != nil
+        storage.beginEditing()
+        if collapsed { storage.removeAttribute(.jotCollapsed, range: range) } else { storage.addAttribute(.jotCollapsed, value: true, range: range) }
+        storage.endEditing()
+        styler.style(storage, lineRange: line.range, selection: textView.selectedRange())
+        styler.refreshFolds(storage)
+        // Keep the caret visible.
+        let sel = textView.selectedRange()
+        if let f = foldRange(containing: sel.location) {
+            textView.setSelectedRange(NSRange(location: max(0, f.location - 1), length: 0))
+        }
+        notifyCollapsedIfChanged()
+        textView.needsDisplay = true
+    }
+
+    /// Expands everything that hides `range` (used when an edit would touch hidden text).
+    func unfold(intersecting range: NSRange) {
+        let ns = storage.string as NSString
+        var changed = false
+        storage.beginEditing()
+        storage.enumerateAttribute(.jotCollapsed, in: NSRange(location: 0, length: storage.length)) { v, r, _ in
+            guard v != nil else { return }
+            let line = TextLines.lineRange(in: ns, at: r.location)
+            if let kids = MarkdownStyler.childrenRange(ns, parent: line), NSIntersectionRange(kids, range).length > 0 || (range.length == 0 && NSLocationInRange(range.location, kids)) {
+                storage.removeAttribute(.jotCollapsed, range: r); changed = true
+            }
+        }
+        storage.endEditing()
+        if changed {
+            styler.style(storage, lineRange: NSRange(location: 0, length: storage.length), selection: textView.selectedRange())
+            styler.refreshFolds(storage)
+            notifyCollapsedIfChanged()
+        }
+    }
+
+    func foldRange(containing loc: Int) -> NSRange? {
+        guard storage.length > 0 else { return nil }
+        for f in styler.foldedRuns(storage) {
+            if loc >= f.location && loc < NSMaxRange(f) { return f }
+            if loc == NSMaxRange(f) && loc == storage.length { return f }
+        }
+        return nil
+    }
+
+    // MARK: Collapsed persistence
+
+    func currentCollapsedLines() -> [CollapsedLine] {
+        var out: [CollapsedLine] = []
+        let ns = storage.string as NSString
+        var lineIndex = 0
+        var scanned = 0
+        storage.enumerateAttribute(.jotCollapsed, in: NSRange(location: 0, length: storage.length)) { v, r, _ in
+            guard v != nil else { return }
+            // Count lines up to r.location incrementally.
+            var i = scanned
+            while i < r.location { if ns.character(at: i) == 0x0A { lineIndex += 1 }; i += 1 }
+            scanned = r.location
+            let line = TextLines.lineRange(in: ns, at: r.location)
+            if MarkdownStyler.childrenRange(ns, parent: line) != nil {
+                out.append(CollapsedLine(line: lineIndex, text: ns.substring(with: line.range)))
+            }
+        }
+        return out
+    }
+
+    func notifyCollapsedIfChanged() {
+        guard let cb = onCollapsedChange else { return }
+        let now = currentCollapsedLines()
+        if now != lastCollapsed { lastCollapsed = now; cb(now) }
+    }
+
+    /// Exposed for tests and for the window: the collapsed items right now.
+    public var collapsedLines: [CollapsedLine] { currentCollapsedLines() }
+
+    // MARK: NSTextStorageDelegate
+
+    public func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions, range editedRange: NSRange, changeInLength delta: Int) {
+        guard editedMask.contains(.editedCharacters) else { return }
+        if let p = pendingEdited {
+            // Shift the previous pending range and union.
+            var prev = p
+            if prev.location > editedRange.location { prev.location = max(editedRange.location, prev.location + delta) }
+            else if NSMaxRange(prev) > editedRange.location { prev.length = max(0, prev.length + delta) }
+            let u = NSUnionRange(prev, editedRange)
+            pendingEdited = NSRange(location: u.location, length: min(u.length, textStorage.length - u.location))
+        } else {
+            pendingEdited = editedRange
+        }
+    }
+
+    // MARK: NSTextViewDelegate
+
+    public func undoManager(for view: NSTextView) -> UndoManager? { undo }
+
+    public func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        guard !isAutoFormatting else { return true }
+        // Never edit hidden (collapsed) text invisibly: expand and refuse this one edit.
+        for f in styler.foldedRuns(storage) where NSIntersectionRange(f, affectedCharRange).length > 0 {
+            if !(affectedCharRange.location <= f.location && NSMaxRange(affectedCharRange) >= NSMaxRange(f)) {
+                unfold(intersecting: affectedCharRange)
+                return false
+            }
+        }
+        return true
+    }
+
+    public func textView(_ textView: NSTextView, shouldChangeTextInRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
+        guard !isAutoFormatting else { return true }
+        for (i, v) in affectedRanges.enumerated() {
+            if !self.textView(textView, shouldChangeTextIn: v.rangeValue, replacementString: replacementStrings?[i]) { return false }
+        }
+        return true
+    }
+
+    public func textDidChange(_ notification: Notification) { textDidChangeInternal() }
+
+    func textDidChangeInternal() {
+        restylePending()
+        if !isAutoFormatting, !textView.hasMarkedText() {
+            isAutoFormatting = true
+            let sel = textView.selectedRange()
+            var ns = storage.string as NSString
+            if let norm = MarkdownEditing.checkboxNormalization(in: ns, selection: sel) {
+                apply(norm, actionName: nil)
+                ns = storage.string as NSString
+            }
+            let around = TextLines.lineRange(in: ns, at: min(textView.selectedRange().location, ns.length)).enclosingRange
+            let renum = MarkdownEditing.renumberEdits(in: ns, touching: around)
+            if !renum.isEmpty {
+                apply(EditResult(edits: renum, selection: MarkdownEditing.mapSelection(textView.selectedRange(), through: renum)), actionName: nil)
+            }
+            isAutoFormatting = false
+            restylePending()
+        }
+        document?.setText(storage.string, from: self)
+        notifyCollapsedIfChanged()
+        updateScrollPastEnd()
+    }
+
+    func restylePending() {
+        guard let p = pendingEdited else { return }
+        pendingEdited = nil
+        let ns = storage.string as NSString
+        // ±1 line: the previous line's foldability depends on this one; line 0 is the title.
+        var start = min(p.location, ns.length)
+        if start > 0 { start = TextLines.lineRange(in: ns, at: start - 1).range.location }
+        var end = min(NSMaxRange(p), ns.length)
+        let endLine = TextLines.lineRange(in: ns, at: end)
+        end = NSMaxRange(endLine.enclosingRange)
+        if end < ns.length { end = NSMaxRange(TextLines.lineRange(in: ns, at: end).enclosingRange) }
+        styler.style(storage, lineRange: NSRange(location: start, length: end - start), selection: textView.selectedRange())
+        styler.refreshFolds(storage)
+        textView.typingAttributes = baseTypingAttributes
+    }
+
+    public func textView(_ textView: NSTextView, willChangeSelectionFromCharacterRange old: NSRange, toCharacterRange new: NSRange) -> NSRange {
+        guard new.length == 0, let f = foldRange(containing: new.location) else { return new }
+        // Skip over hidden lines in the direction of travel.
+        let backward = new.location < old.location
+        if backward || NSMaxRange(f) >= storage.length { return NSRange(location: max(0, f.location - 1), length: 0) }
+        return NSRange(location: NSMaxRange(f), length: 0)
+    }
+
+    public func textViewDidChangeSelection(_ notification: Notification) {
+        guard !textView.hasMarkedText() else { return }
+        let sel = textView.selectedRange()
+        let newLines = revealLines(for: sel)
+        styler.updateReveal(storage, lines: NSUnionRange(lastRevealRange, newLines), selection: sel)
+        lastRevealRange = newLines
+        textView.typingAttributes = baseTypingAttributes
+    }
+
+    func revealLines(for sel: NSRange) -> NSRange {
+        let ns = storage.string as NSString
+        let loc = min(sel.location, ns.length)
+        return ns.lineRange(for: NSRange(location: loc, length: min(sel.length, ns.length - loc)))
+    }
+
+    // MARK: Scroll past end
+
+    @objc func scrollFrameChanged() {
+        // Keep the document view as wide as the clip view so the container wraps.
+        let w = scrollView.contentSize.width
+        if abs(textView.frame.width - w) > 0.5 { textView.setFrameSize(NSSize(width: w, height: max(textView.frame.height, scrollView.contentSize.height))) }
+        updateScrollPastEnd()
+    }
+
+    func updateScrollPastEnd() {
+        let lineHeight = layout.defaultLineHeight(for: theme.font) * theme.lineHeightMultiple
+        let bottom = scrollPastEnd ? max(0, scrollView.frame.height - lineHeight - textView.textContainerInset.height * 2) : 0
+        if scrollView.contentInsets.bottom != bottom {
+            scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: bottom, right: 0)
+        }
+    }
+
+    func addControlCursorRects() {}
+}

@@ -1,0 +1,85 @@
+import AppKit
+import JotCore
+
+/// The one editor text view, used by the main window and the popover.
+/// Key handling is forwarded to `NoteEditorController`.
+public final class NoteTextView: NSTextView {
+    weak var controller: NoteEditorController?
+
+    public override func insertNewline(_ sender: Any?) {
+        if !hasMarkedText(), controller?.handleReturn() == true { return }
+        super.insertNewline(sender)
+    }
+
+    public override func insertTab(_ sender: Any?) {
+        if !hasMarkedText(), controller?.handleIndent(outdent: false) == true { return }
+        super.insertTab(sender)
+    }
+
+    public override func insertBacktab(_ sender: Any?) {
+        if !hasMarkedText(), controller?.handleIndent(outdent: true) == true { return }
+        super.insertBacktab(sender)
+    }
+
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard window?.firstResponder === self, let controller else { return super.performKeyEquivalent(with: event) }
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if mods == .command {
+            switch key {
+            case "b": controller.toggleInline(.bold); return true
+            case "i": controller.toggleInline(.italic); return true
+            case "u": return true   // no underline
+            // Standard editing keys handled here too, so they work in the popover
+            // while the app has no visible menu bar (.accessory).
+            case "z": undoManager?.undo(); return true
+            case "a": selectAll(nil); return true
+            case "c": copy(nil); return true
+            case "x": cut(nil); return true
+            case "v": pastePlain(); return true
+            default: break
+            }
+        }
+        if mods == [.command, .shift], key == "x" { controller.toggleInline(.strikethrough); return true }
+        if mods == [.command, .shift], key == "z" { undoManager?.redo(); return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    // Menu actions so a Format menu can target the first responder.
+    @objc public func toggleBoldface(_ sender: Any?) { controller?.toggleInline(.bold) }
+    @objc public func toggleItalics(_ sender: Any?) { controller?.toggleInline(.italic) }
+    @objc public func toggleStrikethrough(_ sender: Any?) { controller?.toggleInline(.strikethrough) }
+    public override func underline(_ sender: Any?) {}
+
+    // MARK: Plain-text paste
+
+    public override func paste(_ sender: Any?) { pastePlain() }
+    public override func pasteAsPlainText(_ sender: Any?) { pastePlain() }
+    public override func pasteAsRichText(_ sender: Any?) { pastePlain() }
+
+    func pastePlain() {
+        guard let s = NSPasteboard.general.string(forType: .string) else { return }
+        let clean = MarkdownEditing.sanitizePaste(s)
+        let r = selectedRange()
+        if shouldChangeText(in: r, replacementString: clean) {
+            textStorage?.replaceCharacters(in: r, with: clean)
+            didChangeText()
+            setSelectedRange(NSRange(location: r.location + (clean as NSString).length, length: 0))
+        }
+    }
+
+    public override var readablePasteboardTypes: [NSPasteboard.PasteboardType] { [.string] }
+
+    // MARK: Clicks on checkboxes and disclosure triangles
+
+    public override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        if controller?.handleClick(at: p) == true { return }
+        super.mouseDown(with: event)
+    }
+
+    public override func resetCursorRects() {
+        super.resetCursorRects()
+        controller?.addControlCursorRects()
+    }
+}
