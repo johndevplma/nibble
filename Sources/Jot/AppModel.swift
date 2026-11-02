@@ -72,6 +72,11 @@ final class AppSettings {
     var titleSize: TitleSize { didSet { titleSize.save(to: defaults) } }
 
     static let systemFamily = "System"
+    /// Apple's system serif (New York) and monospace (SF Mono). System fonts aren't listed among
+    /// the installed families, so they get their own picker entries.
+    static let systemSerifFamily = "System Serif"
+    static let systemMonoFamily = "System Mono"
+    static let systemFamilies = [systemFamily, systemSerifFamily, systemMonoFamily]
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -88,9 +93,17 @@ final class AppSettings {
 
     var font: NSFont {
         let sz = CGFloat(min(max(size, 9), 36))
-        if family != Self.systemFamily, let f = NSFont(name: family, size: sz) ?? NSFontManager.shared.font(withFamily: family, traits: [], weight: 5, size: sz) {
-            return f
+        switch family {
+        case Self.systemFamily:
+            return .systemFont(ofSize: sz)
+        case Self.systemSerifFamily:
+            let d = NSFont.systemFont(ofSize: sz).fontDescriptor.withDesign(.serif)
+            return d.flatMap { NSFont(descriptor: $0, size: sz) } ?? .systemFont(ofSize: sz)
+        case Self.systemMonoFamily:
+            return .monospacedSystemFont(ofSize: sz, weight: .regular)
+        default:
+            return NSFont(name: family, size: sz) ?? NSFontManager.shared.font(withFamily: family, traits: [], weight: 5, size: sz)
+                ?? .systemFont(ofSize: sz)
         }
-        return .systemFont(ofSize: sz)
     }
 }
