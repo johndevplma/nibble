@@ -11,9 +11,9 @@ import Testing
         return Collapse.headingChildren(ns, parent: line, blocks: CodeBlocks.find(in: ns)).map { ns.substring(with: $0) }
     }
 
-    @Test func flatSections() {
-        #expect(kids("# A") == "a1\n")                     // the H2 below stays its own section
-        #expect(kids("## B") == "b1\n")
+    @Test func nestedSections() {
+        #expect(kids("# A") == "a1\n## B\nb1\n### C\nc1\n## D\n```\n# not a heading\n```\nd1\n")   // up to the next H1
+        #expect(kids("## B") == "b1\n### C\nc1\n")                                                    // up to the next H2
         #expect(kids("### C") == "c1\n")
         #expect(kids("## D") == "```\n# not a heading\n```\nd1\n")   // code headings are no boundary
     }
@@ -26,7 +26,7 @@ import Testing
         let ns = "T\n## A\n# B\nx" as NSString
         #expect(Collapse.headingChildren(ns, parent: TextLines.lineRange(in: ns, at: 2), blocks: []) == nil)   // higher level follows
         let lower = "T\n# A\n### B\nx" as NSString
-        #expect(Collapse.headingChildren(lower, parent: TextLines.lineRange(in: lower, at: 2), blocks: []) == nil) // lower level follows
+        #expect(Collapse.headingChildren(lower, parent: TextLines.lineRange(in: lower, at: 2), blocks: []).map { lower.substring(with: $0) } == "### B\nx") // a lower heading is a child
         let last = "T\nx\n# End" as NSString
         #expect(Collapse.headingChildren(last, parent: TextLines.lineRange(in: last, at: 5), blocks: []) == nil)
         let title = "# Title\nbody" as NSString
@@ -34,8 +34,8 @@ import Testing
     }
     @Test func arrayVersionMatches() {
         let (_, lines) = MarkdownParser.parseDocument(doc as NSString)
-        #expect(Collapse.children(of: 1, in: lines) == 2..<3)
-        #expect(Collapse.children(of: 3, in: lines) == 4..<5)
+        #expect(Collapse.children(of: 1, in: lines) == 2..<12)
+        #expect(Collapse.children(of: 3, in: lines) == 4..<7)
         #expect(Collapse.children(of: 7, in: lines) == 8..<12)
         #expect(Collapse.children(of: 12, in: lines) == 13..<14)
         #expect(Collapse.children(of: 0, in: lines) == nil)   // title

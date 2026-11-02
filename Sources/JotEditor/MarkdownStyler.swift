@@ -303,17 +303,18 @@ public final class MarkdownStyler {
             }
         }
 
-        // Every heading but the title folds (flat sections: up to the next heading of any level).
-        // The chevron sits on the line's first character (the hidden `#`), in the gutter; it is
-        // dimmed when the section is empty (the next line is a heading, or there is none).
-        if parsed.heading != nil, lineStart > 0 {
+        // Every heading but the title folds (nested sections: up to the next heading of the same
+        // or a higher level). The chevron sits on the line's first character (the hidden `#`), in
+        // the gutter; it is dimmed when the section is empty (the next line is a same-or-higher
+        // heading, or there is none).
+        if let h = parsed.heading, lineStart > 0 {
             let chevron = NSRange(location: lineStart, length: 1)
             storage.addAttribute(.jotFoldable, value: NSNumber(value: wasCollapsed), range: chevron)
             var empty = true
             if NSMaxRange(info.enclosingRange) < ns.length, info.enclosingRange.length > info.range.length {
                 let next = TextLines.lineRange(in: ns, at: NSMaxRange(info.enclosingRange))
                 empty = CodeBlocks.role(ofLineAt: next.range.location, in: blocks) == nil
-                    && MarkdownParser.parseHeading(ns.substring(with: next.range) as NSString) != nil
+                    && (MarkdownParser.parseHeading(ns.substring(with: next.range) as NSString).map { $0.level <= h.level } ?? false)
             }
             if empty { storage.addAttribute(.jotFoldEmpty, value: true, range: chevron) }
         }
@@ -444,7 +445,7 @@ public final class MarkdownStyler {
         return out
     }
 
-    /// Range of the children lines of `parent` from the structure (flat heading sections, list
+    /// Range of the children lines of `parent` from the structure (nested heading sections, list
     /// sublists), from the first child's start to the start of the next sibling or the end.
     /// Code lines never get `.jotCollapsed` (styleCodeLine drops it), so a parent here is never a
     /// code line; and a fence sits at column 0, so a list scan stops before any code block.

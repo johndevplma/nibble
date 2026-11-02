@@ -21,7 +21,7 @@ import Testing
 @MainActor @Suite struct HeadingFolding {
     let doc = "T\n# A\na1\n- item\n  - sub\n## B\nb1\n# C\nc1"
 
-    @Test func flatChevronsAndCollapse() {
+    @Test func nestedChevronsAndCollapse() {
         var reported: [[CollapsedLine]] = []
         let (c, _) = makeEditor(doc)
         c.onCollapsedChange = { reported.append($0) }
@@ -32,15 +32,15 @@ import Testing
         #expect(c.folded() == ["b1\n"])
         #expect(reported.last == [CollapsedLine(line: 5, text: "## B")])
         c.toggle("# A")
-        #expect(c.folded() == ["a1\n- item\n  - sub\n", "b1\n"])          // H2 below stays visible
+        #expect(c.folded() == ["a1\n- item\n  - sub\n## B\nb1\n"])          // the H2 nests inside the H1
         #expect(c.collapsedLines == [CollapsedLine(line: 1, text: "# A"), CollapsedLine(line: 5, text: "## B")])
         c.toggle("# A")
-        #expect(c.folded() == ["b1\n"])
+        #expect(c.folded() == ["b1\n"])                                     // the inner H2 stays collapsed
     }
 
     @Test func listFoldInsideCollapsedSectionSurvivesExpand() {
         let (c, _) = makeEditor(doc, collapsed: [CollapsedLine(line: 3, text: "- item"), CollapsedLine(line: 1, text: "# A")])
-        #expect(c.folded() == ["a1\n- item\n  - sub\n"])
+        #expect(c.folded() == ["a1\n- item\n  - sub\n## B\nb1\n"])
         c.toggle("# A")
         #expect(c.folded() == ["  - sub\n"])
     }
@@ -49,6 +49,36 @@ import Testing
         let (c, _) = makeEditor(doc, collapsed: [CollapsedLine(line: 7, text: "# C"), CollapsedLine(line: 3, text: "- item")])
         #expect(c.folded() == ["  - sub\n", "c1"])
         #expect(c.collapsedLines == [CollapsedLine(line: 3, text: "- item"), CollapsedLine(line: 7, text: "# C")])
+    }
+
+    @Test func lowerHeadingIsNotAnEmptySection() {
+        let (c, _) = makeEditor("T\n# A\n## B\nb\n# C\n## D\n# E")
+        #expect(c.storage.attribute(.jotFoldEmpty, at: c.off("# A"), effectiveRange: nil) == nil)    // holds ## B
+        #expect(c.storage.attribute(.jotFoldEmpty, at: c.off("## D"), effectiveRange: nil) != nil)   // next is a higher heading
+        #expect(c.storage.attribute(.jotFoldEmpty, at: c.off("# E"), effectiveRange: nil) != nil)    // end of the note
+        c.toggle("# A")
+        #expect(c.folded() == ["## B\nb\n"])
+    }
+
+    @Test func expandOuterKeepsNestedHeadingFolds() {
+        let text = "T\n# A\na\n## B\nb\n### C\nc\n## D\nd\n# E"
+        let (c, _) = makeEditor(text, collapsed: [CollapsedLine(line: 5, text: "### C"), CollapsedLine(line: 3, text: "## B"), CollapsedLine(line: 1, text: "# A")])
+        #expect(c.folded() == ["a\n## B\nb\n### C\nc\n## D\nd\n"])
+        c.toggle("# A")
+        #expect(c.folded() == ["b\n### C\nc\n"])                 // ## B still collapsed (holding ### C)
+        c.toggle("## B")
+        #expect(c.folded() == ["c\n"])                              // ### C still collapsed
+        c.toggle("### C")
+        #expect(c.folded().isEmpty)
+    }
+
+    @Test func editInsideNestedFoldUnfoldsAllLevels() {
+        let text = "T\n# A\n## B\nb1\n# E"
+        let (c, _) = makeEditor(text, collapsed: [CollapsedLine(line: 2, text: "## B"), CollapsedLine(line: 1, text: "# A")])
+        c.caret(c.off("# E"))
+        c.textView.deleteBackward(nil)                 // the break ending hidden "b1"
+        #expect(c.string == text)
+        #expect(c.folded().isEmpty)
     }
 
     @Test func emptyHeadingChevronTogglesAndPersists() {
@@ -193,6 +223,20 @@ import Testing
         let r = c.reopened()
         #expect(r.folded() == ["b1\n"])
         #expect(r.collapsedLines == [CollapsedLine(line: 3, text: "## B")])
+    }
+
+    @Test func nestedHeadingTypedAfterFoldJoinsOnReopen() {
+        let text = "T\n# A\na1"
+        let (c, _) = makeEditor(text, collapsed: [CollapsedLine(line: 1, text: "# A")])
+        _ = c.handleClick(at: c.pointBelowText)
+        c.type("## Sub")
+        c.textView.insertNewline(nil)
+        c.type("s1")
+        #expect(c.folded() == ["a1\n"])                          // visible this session
+        #expect(c.reopened().folded() == ["a1\n## Sub\ns1"])     // an H2 is under the H1 → folds in
+        c.textView.insertNewline(nil)
+        c.type("# New")
+        #expect(c.reopened().folded() == ["a1\n## Sub\ns1\n"])  // a new H1 stays visible
     }
 
     @Test func expandThenCollapsePicksUpNewText() {

@@ -5,13 +5,13 @@ public enum Collapse {
     /// Pass lines parsed with block context (`MarkdownParser.parseDocument`): a list-looking line
     /// inside a code block is not an item, and code lines are never children (a fence sits at
     /// column 0, so a scan from an item above it always stops there).
-    /// A heading (not line 0) has as children every following line up to the next heading of any
-    /// level (or the end): sections are flat, so collapsing an H1 never hides the H2 below it.
+    /// A heading (not line 0) has as children every following line up to the next heading of the
+    /// same or a higher level (or the end): sections nest, so collapsing an H1 hides its H2s too.
     /// Headings inside code blocks are no boundary.
     public static func children(of index: Int, in lines: [ParsedLine]) -> Range<Int>? {
-        if isHeading(index, in: lines) {
+        if isHeading(index, in: lines), let level = lines[index].heading?.level {
             var j = index + 1
-            while j < lines.count, lines[j].heading == nil || lines[j].isCode { j += 1 }
+            while j < lines.count, !(lines[j].heading.map { $0.level <= level } ?? false) || lines[j].isCode { j += 1 }
             return j > index + 1 ? (index + 1)..<j : nil
         }
         guard index < lines.count, lines[index].isListItem, !lines[index].isCode else { return nil }
@@ -33,11 +33,11 @@ public enum Collapse {
     }
 
     /// Character range of a heading's children (see `children(of:in:)`), from the line after
-    /// `parent` to the start of the next heading (any level) or the end of the document. Fast:
+    /// `parent` to the start of the next same-or-higher heading or the end of the document. Fast:
     /// only lines starting with `#` are looked at. Nil for line 0, code lines and empty sections.
     public static func headingChildren(_ ns: NSString, parent: LineInfo, blocks: [CodeBlock]) -> NSRange? {
         guard parent.range.location > 0, CodeBlocks.role(ofLineAt: parent.range.location, in: blocks) == nil,
-              MarkdownParser.parse(ns.substring(with: parent.range) as NSString).isHeading else { return nil }
+              let level = MarkdownParser.parse(ns.substring(with: parent.range) as NSString).heading?.level else { return nil }
         let start = NSMaxRange(parent.enclosingRange)
         guard start < ns.length, parent.enclosingRange.length > parent.range.length else { return nil }
         var end = ns.length
@@ -47,7 +47,7 @@ public enum Collapse {
             guard r.location != NSNotFound else { break }
             let ls = r.location + 1
             let line = TextLines.lineRange(in: ns, at: ls)
-            if MarkdownParser.parseHeading(ns.substring(with: line.range) as NSString) != nil,
+            if let h = MarkdownParser.parseHeading(ns.substring(with: line.range) as NSString), h.level <= level,
                CodeBlocks.role(ofLineAt: ls, in: blocks) == nil {
                 end = ls; break
             }
