@@ -136,11 +136,18 @@ public final class NoteTextView: NSTextView {
         hoverArea = a
     }
 
+    /// Over a control (chevron, checkbox, copy button, footer) only our cursor is set: NSTextView's
+    /// own mouseMoved / cursorUpdate set the I-beam first, and the I-beam → hand switch on every
+    /// move flickers.
     public override func mouseMoved(with event: NSEvent) {
-        super.mouseMoved(with: event)
         let p = convert(event.locationInWindow, from: nil)
-        controller?.hover(at: p)
-        updateCursor(at: p, modifiers: event.modifierFlags)
+        controller?.hover(at: p)   // first: the copy button shows on hover, and counts as a control
+        if let c = controller?.cursor(at: p, modifiers: event.modifierFlags) { c.set() } else { super.mouseMoved(with: event) }
+    }
+
+    public override func cursorUpdate(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        if let c = controller?.cursor(at: p, modifiers: event.modifierFlags) { c.set() } else { super.cursorUpdate(with: event) }
     }
 
     /// ⌘ pressed / released while the pointer rests over a link: switch the cursor.
