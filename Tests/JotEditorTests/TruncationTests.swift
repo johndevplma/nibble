@@ -191,4 +191,23 @@ private func quote(_ n: Int) -> String { "T\n" + (1...n).map { "> q\($0)" }.join
         #expect(c.layout.truncationFooterRect(forLineAt: b.visibleLast.range.location, origin: c.textView.textContainerOrigin) == .zero)
         #expect(c.truncationFooter(at: NSPoint(x: 40, y: 80)) == nil)
     }
+
+    @Test func showLessFooterSitsBelowTheBlock() {
+        for tail in ["```", "```\n", "```\nafter"] {   // block ending the note without / with a break
+            let text = "T\n```\n" + (1...8).map { "a\($0)" }.joined(separator: "\n") + "\n" + tail
+            let (c, _) = makeEditor(text)
+            c.toggleTruncation(c.styler.longBlocks(c.storage)[0])          // expand → "Show less"
+            let tc = c.textView.textContainer!
+            c.layout.ensureLayout(for: tc)
+            let b = c.styler.longBlocks(c.storage)[0]
+            #expect(c.truncated().isEmpty)
+            let g = c.layout.glyphRange(forCharacterRange: c.styler.isTruncated(c.storage, b) ? b.visibleLast.range : b.last.range, actualCharacterRange: nil)
+            let fence = c.layout.boundingRect(forGlyphRange: g, in: tc).offsetBy(dx: 0, dy: c.textView.textContainerOrigin.y)
+            let a8 = c.layout.boundingRect(forGlyphRange: c.layout.glyphRange(forCharacterRange: NSRange(location: c.off("a8"), length: 2), actualCharacterRange: nil), in: tc)
+                .offsetBy(dx: 0, dy: c.textView.textContainerOrigin.y)
+            let footer = c.layout.truncationFooterRect(forLineAt: b.last.range.location, origin: c.textView.textContainerOrigin)
+            #expect(footer.height > 0, "\(tail.debugDescription)")
+            #expect(footer.minY >= max(fence.maxY, a8.maxY) - 0.5, "\(tail.debugDescription): footer \(footer) fence \(fence) a8 \(a8)")
+        }
+    }
 }

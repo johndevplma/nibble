@@ -99,17 +99,20 @@ final class JotLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         return true
     }
 
-    /// A footer line whose fragment also carries a collapsed run reaching the end of the document
-    /// without a final line break (a truncated block ending the note): TextKit 1 attaches those
-    /// null glyphs to this fragment, which then no longer ends a paragraph, so the line's
-    /// paragraph spacing (the footer's room) is dropped. Add it back.
+    /// The last fragment of a document that doesn't end with a line break gets no paragraph
+    /// spacing from TextKit 1. When that fragment holds a long block's footer line — the closing
+    /// fence of an expanded block ending the note ("Show less"), or a truncated block's last
+    /// visible line whose hidden tail runs to the end (its null glyphs are attached to this
+    /// fragment) — the footer's room (the line's paragraph spacing) is added back.
     func addFooterRoomBeforeFinalCollapsedText(_ cr: NSRange, _ rect: UnsafeMutablePointer<NSRect>) -> Bool {
         guard let s = textStorage, NSMaxRange(cr) == s.length, s.length > 0,
               (s.string as NSString).character(at: s.length - 1) != 0x0A else { return false }
         var footer = NSRange()
-        guard s.attribute(.jotTruncFooter, at: cr.location, effectiveRange: &footer) != nil,
-              NSMaxRange(footer) < NSMaxRange(cr), isCollapsedText(at: NSMaxRange(footer)),
-              NSMaxRange(collapsedRun(at: NSMaxRange(footer), in: cr)) >= NSMaxRange(cr) else { return false }
+        guard s.attribute(.jotTruncFooter, at: cr.location, effectiveRange: &footer) != nil else { return false }
+        if NSMaxRange(footer) < NSMaxRange(cr) {
+            guard isCollapsedText(at: NSMaxRange(footer)),
+                  NSMaxRange(collapsedRun(at: NSMaxRange(footer), in: cr)) >= NSMaxRange(cr) else { return false }
+        }
         let spacing = (s.attribute(.paragraphStyle, at: cr.location, effectiveRange: nil) as? NSParagraphStyle)?.paragraphSpacing ?? 0
         rect.pointee.size.height += spacing
         return true
