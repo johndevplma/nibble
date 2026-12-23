@@ -67,7 +67,9 @@ private func run(_ r: EditResult?, _ ns: NSString) -> String {
     @Test func keepsIndent() { #expect(ret("  - a|") == "  - a\n  - |") }
     @Test func splitsContent() { #expect(ret("- ab|cd") == "- ab\n- |cd") }
     @Test func emptyItemEndsList() { #expect(ret("- a\n- |") == "- a\n|") }
-    @Test func emptyNestedItemEndsList() { #expect(ret("- a\n  - |") == "- a\n|") }
+    @Test func emptyNestedItemOutdents() { #expect(ret("- a\n  - |") == "- a\n- |") }
+    @Test func emptyNestedCheckboxOutdentsOneLevel() { #expect(ret("- a\n    - [ ] |") == "- a\n  - [ ] |") }
+    @Test func emptyOutdentedItemThenEndsList() { #expect(ret("- a\n- |") == "- a\n|") }
     @Test func plainLineDefault() { #expect(ret("hello|") == "nil") }
     @Test func caretInsideMarkerDefault() { #expect(ret("-| a") == "nil") }
 }

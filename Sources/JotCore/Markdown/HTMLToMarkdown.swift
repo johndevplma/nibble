@@ -1,6 +1,6 @@
 import Foundation
 
-/// Converts pasted rich text (HTML) to the Markdown subset Jot speaks: `**bold**`, `*italic*`,
+/// Converts pasted rich text (HTML) to the Markdown subset Nibble speaks: `**bold**`, `*italic*`,
 /// `~~strike~~`, `` `code` ``, `[text](url)`, `#` headings, `- ` / `1. ` lists with 2-space
 /// nesting, `- [ ]` / `- [x]` checkboxes, `> ` quotes, fenced `pre`, `---`. Images, colors, fonts
 /// and sizes are dropped. Styles come from tags and from inline CSS (Google Docs marks bold as

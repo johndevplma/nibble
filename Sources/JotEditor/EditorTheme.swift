@@ -94,6 +94,8 @@ public struct EditorColors: Equatable {
 
     /// Horizontal rule hairline.
     var ruleInk: NSColor { Self.alpha(secondaryInk, 0.4) }
+    /// Line between columns: fainter than a `---` rule so the panes read as one page.
+    var columnRule: NSColor { Self.alpha(secondaryInk, 0.22) }
     /// Quote bar: secondary ink, softened (calm in both appearances; no accent).
     var quoteBar: NSColor { Self.alpha(secondaryInk, 0.5) }
     /// Selection background: accent at an alpha that reads on paper in both appearances.

@@ -65,17 +65,22 @@ public enum NoteScope: Hashable, Sendable {
 }
 
 public enum NoteListing {
-    /// Plain-text preview line: skips the title line, blank lines, rules and code fence lines
+    /// Plain-text preview line: skips the title line, blank lines, rules, column separators and code fence lines
     /// (```` ``` ````); strips list, checkbox, heading, quote and inline markers (a link keeps its text).
     public static func snippet(of text: String, maxLength: Int = 140) -> String {
         var first = true
         for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
             if first { first = false; continue }
-            if raw.hasPrefix("```") { continue }
+            if raw.hasPrefix("```") || isColumnSeparator(raw) { continue }
             let s = plain(String(raw))
             if !s.isEmpty { return String(s.prefix(maxLength)) }
         }
         return ""
+    }
+
+    /// A `<!-- column -->` line between panes is never preview text.
+    static func isColumnSeparator(_ raw: Substring) -> Bool {
+        (raw.hasSuffix("\r") ? raw.dropLast() : raw) == Substring(NoteColumns.separator)
     }
 
     /// One line with Markdown markers removed.
@@ -121,7 +126,7 @@ public enum NoteListing {
         var first = true
         for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
             defer { first = false }
-            if first || raw.hasPrefix("```") { continue }
+            if first || raw.hasPrefix("```") || isColumnSeparator(raw) { continue }
             let line = plain(String(raw))
             guard let r = matches(of: query, in: line).first else { continue }
             let ns = line as NSString
@@ -155,8 +160,8 @@ public enum NoteListing {
 
 extension NoteStore {
     /// Notes for the list column in `sort` order, pinned notes first.
-    public func notes(in scope: NoteScope, sort: NoteSort = .standard) -> [NoteSummary] {
-        guard let ws = currentWorkspace else { return [] }
+    public func notes(in scope: NoteScope, workspace id: UUID, sort: NoteSort = .standard) -> [NoteSummary] {
+        guard let ws = workspace(id: id) else { return [] }
         let items: [NoteItem]
         switch scope {
         case .allNotes:
@@ -169,25 +174,25 @@ extension NoteStore {
         return NoteListing.sorted(items.map { summary($0, in: ws, text: text(for: $0)) }, by: sort, pinnedFirst: true)
     }
 
-    /// The most recently modified notes in the current workspace (popover; pins don't apply).
-    public func recentNotes(limit: Int = 50) -> [NoteSummary] {
-        guard let ws = currentWorkspace else { return [] }
+    /// The most recently modified notes in the workspace (popover; pins don't apply).
+    public func recentNotes(in id: UUID, limit: Int = 50) -> [NoteSummary] {
+        guard let ws = workspace(id: id) else { return [] }
         let all = allNoteItems(trees[ws.id] ?? []).map { summary($0, in: ws, text: text(for: $0)) }
         return Array(NoteListing.sorted(all).prefix(limit))
     }
 
     /// Workspace-wide search in titles and bodies (including unsaved text), in `sort` order
     /// (pins don't apply), with match ranges for highlighting.
-    public func searchNotes(_ query: String, sort: NoteSort = .standard) -> [NoteSummary] {
+    public func searchNotes(_ query: String, in id: UUID, sort: NoteSort = .standard) -> [NoteSummary] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty, let ws = currentWorkspace else { return [] }
+        guard !q.isEmpty, let ws = workspace(id: id) else { return [] }
         var out: [NoteSummary] = []
         for item in allNoteItems(trees[ws.id] ?? []) {
             let body = text(for: item)
-            let titleHits = NoteListing.matches(of: q, in: item.title)
+            var s = summary(item, in: ws, text: body)
+            let titleHits = NoteListing.matches(of: q, in: s.title)
             let bodySnippet = NoteListing.searchSnippet(body, query: q)
             guard !titleHits.isEmpty || bodySnippet != nil else { continue }
-            var s = summary(item, in: ws, text: body)
             s.titleMatches = titleHits
             if let bodySnippet { s.snippet = bodySnippet }
             s.snippetMatches = NoteListing.matches(of: q, in: s.snippet)
@@ -202,10 +207,12 @@ extension NoteStore {
         openDocumentText(item.url) ?? cachedFileText(item.url, modified: item.modified)
     }
 
+    /// `text` is the open document's text when there is one, so the title and snippet show unsaved
+    /// edits. The title is the first line (`TitleSanitizer.displayTitle`), never the file name.
     private func summary(_ n: NoteItem, in ws: Workspace, text: String) -> NoteSummary {
         let folderPath = n.url.deletingLastPathComponent().path
         let rel = folderPath == ws.url.path ? "" : String(folderPath.dropFirst(ws.url.path.count + 1))
-        return NoteSummary(url: n.url, title: n.title, snippet: NoteListing.snippet(of: text),
+        return NoteSummary(url: n.url, title: TitleSanitizer.displayTitle(forText: text), snippet: NoteListing.snippet(of: text),
                            titleMatches: [], snippetMatches: [], modified: n.modified, created: n.created,
                            folder: rel, pinned: isPinned(n.url))
     }

@@ -2,9 +2,9 @@ import AppKit
 import JotCore
 import SwiftUI
 
-/// Main window: sidebar (glass) · note list (PaperList) · editor / Trash (Paper).
+/// A main window: one sidebar (glass: workspace, folders, notes) · editor / Trash (Paper).
 struct MainWindowView: View {
-    @Bindable var model: AppModel
+    @Bindable var model: WindowModel
 
     private var actions: MainActions { model.mainActions }
 
@@ -20,47 +20,52 @@ struct MainWindowView: View {
         .alert("Something went wrong", isPresented: Binding(get: { actions.error != nil }, set: { if !$0 { actions.error = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(actions.error ?? "") }
-        .onAppear { FocusModeEscape.install(model) }
+        .onAppear { FocusModeEscape.install(model.app) }
     }
 
     private var split: some View {
         NavigationSplitView {
             SidebarView(model: model)
-                .navigationSplitViewColumnWidth(min: 180, ideal: 220, max: 320)
-        } content: {
-            ZStack {
-                if model.showingTrash, model.searchText.isEmpty { TrashListView(model: model) } else { NoteListView(model: model) }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .navigationSplitViewColumnWidth(min: 220, ideal: 290, max: 440)
+                // Opens at its minimum width; drag to widen.
+                .navigationSplitViewColumnWidth(min: 240, ideal: 240, max: 440)
                 .toolbar {
                     ToolbarItemGroup {
                         Button { actions.newNote(model) } label: { Label("New Note", systemImage: "square.and.pencil") }
-                            .help("New Note (⌘N)")
+                            .help(model.app.settings.help("New Note", .newNote))
                         Button { actions.newFolder(model) } label: { Label("New Folder", systemImage: "folder.badge.plus") }
-                            .help("New Folder (⇧⌘N)")
+                            .help(model.app.settings.help("New Folder", .newFolder))
                     }
                 }
         } detail: {
             DetailView(model: model)
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
+                        let n = model.columns.mainPaneCount
+                        Button { model.columns.mainEditor?.addEmptyPane() } label: {
+                            Label("Add Column", systemImage: "rectangle.split.3x1")
+                        }
+                        .help(n >= NoteColumns.maxPanes ? "A note can have up to \(NoteColumns.maxPanes) columns" : "Add an empty column on the right")
+                        .accessibilityLabel("Add Column")
+                        .disabled(n == 0 || n >= NoteColumns.maxPanes || model.showingTrash)
+                    }
+                    ToolbarItem(placement: .primaryAction) {
                         Button { actions.toggleFocusMode(model) } label: {
                             Label(model.focusMode ? "Exit Focus Mode" : "Enter Focus Mode",
                                   systemImage: model.focusMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                         }
-                        .help(model.focusMode ? "Exit Focus Mode (⌃⌘F or Esc)" : "Enter Focus Mode (⌃⌘F)")
+                        .help(model.focusMode ? "Exit Focus Mode (\(model.app.settings.shortcuts[.focusMode].map { "\($0.display) or " } ?? "")Esc)"
+                              : model.app.settings.help("Enter Focus Mode", .focusMode))
                     }
                 }
         }
         .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search")
-        .navigationTitle(windowTitle)
-        .onChange(of: model.store.currentWorkspaceID) { _, _ in actions.workspaceChanged(model) }
+        .modifier(WindowTitle(model: model))
+        .onChange(of: model.currentWorkspaceID) { _, _ in actions.workspaceChanged(model) }
         .onChange(of: model.store.trees) { _, _ in actions.treesChanged(model) }
         .onChange(of: model.focusMode) { _, on in
-            // NavigationSplitView ignores .detailOnly for three columns on macOS: collapse the
-            // underlying NSSplitViewController's sidebar and content items directly.
-            FocusModeColumns.apply(on) { [model] in if model.focusMode { model.focusMode = false } }
+            // Collapse the underlying NSSplitViewController's sidebar item directly (animated, and
+            // restored to its previous width on exit).
+            model.focusColumns.apply(on, in: model.window) { [model] in if model.focusMode { model.focusMode = false } }
         }
         .alert("Empty the Trash?", isPresented: Binding(get: { actions.confirmEmptyTrash },
                                                         set: { actions.confirmEmptyTrash = $0 })) {
@@ -71,11 +76,11 @@ struct MainWindowView: View {
         }
     }
 
-    private var windowTitle: String {
-        if let d = model.selectedDocument, !model.showingTrash {
-            let t = d.url.deletingPathExtension().lastPathComponent
-            return t.isEmpty ? "Untitled" : t
-        }
-        return "Jot"
-    }
+}
+
+/// Window title: the note's first line, else the workspace name. Its own modifier, so typing
+/// re-evaluates only this, not the whole window.
+private struct WindowTitle: ViewModifier {
+    let model: WindowModel
+    func body(content: Content) -> some View { content.navigationTitle(model.title) }
 }

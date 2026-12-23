@@ -5,10 +5,15 @@ import Observation
 @MainActor @Observable
 public final class NoteStore {
     public private(set) var workspaces: [Workspace] = []
-    public var currentWorkspaceID: UUID? {
-        didSet { defaults.set(currentWorkspaceID?.uuidString, forKey: Keys.current) }
+    /// The workspace with this id, if it still exists. Each surface (popover, every main window)
+    /// keeps its own workspace selection; the store has no "current" workspace.
+    public func workspace(id: UUID?) -> Workspace? { id.flatMap { id in workspaces.first { $0.id == id } } }
+
+    /// The single selection older versions kept for both window and popover; read once to seed
+    /// each surface's own selection on upgrade (nil when unset or no longer a workspace).
+    public var legacyCurrentWorkspaceID: UUID? {
+        defaults.string(forKey: Keys.current).flatMap(UUID.init(uuidString:)).flatMap { workspace(id: $0)?.id }
     }
-    public var currentWorkspace: Workspace? { workspaces.first { $0.id == currentWorkspaceID } }
     public private(set) var trees: [UUID: [TreeNode]] = [:]
     /// Bumped when a pin changes (workspace state isn't observed), so lists re-sort.
     private var pinChanges = 0
@@ -24,6 +29,9 @@ public final class NoteStore {
     /// Paths made by `newNoteDocument` that may be discarded while still empty.
     @ObservationIgnored private var freshNotes: Set<String> = []
     @ObservationIgnored private let fm = FileManager.default
+    /// Clock and ID source for new file-name prefixes (replaceable in tests).
+    @ObservationIgnored var now: () -> Date = { Date() }
+    @ObservationIgnored var makeNoteID: () -> String = { NoteFileName.randomID() }
 
     private enum Keys {
         static let workspaces = "jot.workspaces"
@@ -36,9 +44,6 @@ public final class NoteStore {
         if let d = defaults.data(forKey: Keys.workspaces),
            let ws = try? JSONDecoder().decode([Workspace].self, from: d) { workspaces = ws }
         assignMissingAccents()
-        if let s = defaults.string(forKey: Keys.current), let id = UUID(uuidString: s),
-           workspaces.contains(where: { $0.id == id }) { currentWorkspaceID = id }
-        else { currentWorkspaceID = workspaces.first?.id }
         if watchFileSystem {
             watcher = FileWatcher { [weak self] in self?.checkAllForExternalChanges() }
         }
@@ -55,7 +60,6 @@ public final class NoteStore {
         let w = Workspace(url: u, accent: WorkspaceAccent.next(after: workspaces.compactMap(\.accent)))
         workspaces.append(w)
         persistWorkspaces()
-        if currentWorkspaceID == nil { currentWorkspaceID = w.id }
         refresh(workspaceID: w.id)
         rewatch()
         return w
@@ -68,7 +72,6 @@ public final class NoteStore {
         workspaces.removeAll { $0.id == id }
         trees[id] = nil; states[id] = nil
         persistWorkspaces()
-        if currentWorkspaceID == id { currentWorkspaceID = workspaces.first?.id }
         rewatch()
     }
 
@@ -81,14 +84,24 @@ public final class NoteStore {
         persistWorkspaces()
     }
 
-    public func selectWorkspace(atIndex i: Int) {
-        guard workspaces.indices.contains(i) else { return }
-        currentWorkspaceID = workspaces[i].id
+    /// ⌘1–⌘9: the workspace at this position, if there is one.
+    public func workspaceID(atIndex i: Int) -> UUID? {
+        workspaces.indices.contains(i) ? workspaces[i].id : nil
     }
 
+    /// Picks a palette color (clearing any custom color).
     public func setAccent(_ accent: WorkspaceAccent, forWorkspace id: UUID) {
-        guard let i = workspaces.firstIndex(where: { $0.id == id }), workspaces[i].accent != accent else { return }
+        guard let i = workspaces.firstIndex(where: { $0.id == id }),
+              workspaces[i].accent != accent || workspaces[i].customColor != nil else { return }
         workspaces[i].accent = accent
+        workspaces[i].customColor = nil
+        persistWorkspaces()
+    }
+
+    /// A custom color for the workspace (the palette color stays as the fallback).
+    public func setCustomColor(_ color: HexColor, forWorkspace id: UUID) {
+        guard let i = workspaces.firstIndex(where: { $0.id == id }), workspaces[i].customColor != color.hex else { return }
+        workspaces[i].customColor = color.hex
         persistWorkspaces()
     }
 
@@ -137,8 +150,9 @@ public final class NoteStore {
                 folders.append(FolderItem(url: u, name: u.lastPathComponent, children: listing(u)))
             } else if u.pathExtension.lowercased() == "md" {
                 let modified = v?.contentModificationDate ?? .distantPast
-                notes.append(NoteItem(url: u, title: u.deletingPathExtension().lastPathComponent,
-                                      modified: modified, created: v?.creationDate ?? modified))
+                // The title is the first line on disk, never the file name (cached by mtime).
+                let title = TitleSanitizer.displayTitle(forText: cachedFileText(u, modified: modified))
+                notes.append(NoteItem(url: u, title: title, modified: modified, created: v?.creationDate ?? modified))
             }
         }
         folders.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -226,17 +240,28 @@ public final class NoteStore {
         }
     }
 
-    /// Renames the file to match the first line, unless it already does.
+    /// Makes the title part of the file name follow the first line. A prefixed name keeps its
+    /// prefix. An unprefixed one (older versions, added from outside) is left alone until its first
+    /// line changes; then it adopts the prefixed format (file creation date, new ID).
     func renameToTitle(_ doc: NoteDocument) {
         renameTasks.removeValue(forKey: doc.id)?.cancel()
         let folder = doc.url.deletingLastPathComponent()
-        let desired = TitleSanitizer.baseName(forText: doc.text)
+        let title = TitleSanitizer.baseName(forText: doc.text)
         let current = doc.url.deletingPathExtension().lastPathComponent
-        if current == desired { return }
-        // "Title 2" stays as is while some other "Title.md" still exists.
-        if current.hasPrefix(desired + " "), Int(current.dropFirst(desired.count + 1)) != nil,
-           otherFileExists(folder.appendingPathComponent(desired + ".md"), notSameAs: doc.url) { return }
+        let desired: String
+        if let prefix = NoteFileName.parse(current).prefix {
+            desired = NoteFileName.baseName(prefix: prefix, title: title)
+            if current == desired { return }
+        } else {
+            // Still named after its first line ("Title", or "Title 2" from older dedup) or first
+            // line unchanged since read from disk: keep the name.
+            if current == title || title == doc.diskTitle { return }
+            if current.hasPrefix(title + " "), Int(current.dropFirst(title.count + 1)) != nil { return }
+            let created = (try? doc.url.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? now()
+            desired = NoteFileName.baseName(date: created, id: makeNoteID(), title: title)
+        }
         guard fm.fileExists(atPath: doc.url.path) else { return }
+        // Prefixes make names unique; the numbered fallback only guards a real collision.
         let target = uniqueURL(in: folder, base: desired, ext: "md", excluding: doc.url)
         guard target.path != doc.url.path else { return }
         do { try moveItem(doc.url, to: target) } catch { return }
@@ -249,10 +274,16 @@ public final class NoteStore {
     public func createNote(inFolder folder: URL, text: String = "") throws -> URL {
         let f = Self.norm(folder)
         try fm.createDirectory(at: f, withIntermediateDirectories: true)
-        let u = uniqueURL(in: f, base: TitleSanitizer.baseName(forText: text), ext: "md", excluding: nil)
+        let u = uniqueURL(in: f, base: newNoteBaseName(title: TitleSanitizer.baseName(forText: text)),
+                          ext: "md", excluding: nil)
         try text.write(to: u, atomically: true, encoding: .utf8)
         refresh(containing: u)
         return u
+    }
+
+    /// `yyyyMMdd-HHmmss-<id> <title>` for a note made now.
+    private func newNoteBaseName(title: String) -> String {
+        NoteFileName.baseName(date: now(), id: makeNoteID(), title: title)
     }
 
     /// Popover New Note: an empty note at the top level of the workspace, as the shared document.
@@ -365,20 +396,21 @@ public final class NoteStore {
 
     // MARK: Search
 
-    public func search(_ query: String) -> [SearchResult] {
+    public func search(_ query: String, in workspaceID: UUID) -> [SearchResult] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty, let ws = currentWorkspace else { return [] }
+        guard !q.isEmpty, let ws = workspace(id: workspaceID) else { return [] }
         var out: [SearchResult] = []
         func walk(_ nodes: [TreeNode]) {
             for n in nodes {
                 switch n {
                 case .folder(let f): walk(f.children)
                 case .note(let note):
-                    let text = documents[note.url.path]?.text ?? (try? String(contentsOf: note.url, encoding: .utf8)) ?? ""
-                    let inTitle = note.title.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+                    let text = documents[note.url.path]?.text ?? cachedFileText(note.url, modified: note.modified)
+                    let title = TitleSanitizer.displayTitle(forText: text)
+                    let inTitle = title.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) != nil
                     let r = text.range(of: q, options: [.caseInsensitive, .diacriticInsensitive])
                     guard inTitle || r != nil else { continue }
-                    out.append(SearchResult(url: note.url, title: note.title, snippet: Self.snippet(text, r)))
+                    out.append(SearchResult(url: note.url, title: title, snippet: Self.snippet(text, r)))
                 }
             }
         }
@@ -448,9 +480,11 @@ public final class NoteStore {
         guard let disk = try? String(contentsOf: doc.url, encoding: .utf8) else { return }
         guard disk != doc.syncedText else { return }   // our own write, or unchanged
         if !doc.isDirty || disk == doc.text { doc.applyDiskText(disk); return }
-        // Both changed: keep in-app version in the note, disk version as a conflict copy.
+        // Both changed: keep in-app version in the note, disk version as a conflict copy (a new
+        // note, so it gets its own prefix).
         let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd HHmmss"
-        let base = doc.url.deletingPathExtension().lastPathComponent + " (conflict \(f.string(from: Date())))"
+        let titlePart = NoteFileName.parse(doc.url.deletingPathExtension().lastPathComponent).title
+        let base = newNoteBaseName(title: titlePart + " (conflict \(f.string(from: now())))")
         let copy = uniqueURL(in: doc.url.deletingLastPathComponent(), base: base, ext: "md", excluding: nil)
         do { try disk.write(to: copy, atomically: true, encoding: .utf8) } catch { return }
         doc.syncedText = disk

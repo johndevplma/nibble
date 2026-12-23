@@ -17,7 +17,7 @@ struct PopoverView: View {
         ZStack {
             Color(nsColor: Brand.paper).ignoresSafeArea()
             if let doc = state.document {
-                PopoverNoteView(model: model, document: doc,
+                PopoverNoteView(state: state, document: doc,
                                 back: { model.leavePopoverNote(doc); state.document = nil },
                                 openInApp: { openInApp(doc.url) })
             } else {
@@ -26,12 +26,12 @@ struct PopoverView: View {
         }
         .frame(width: 380, height: 540)
         .onChange(of: state.document?.url) { _, url in
-            // The note was trashed from the main window: leave it.
+            // The note was trashed from a main window: leave it.
             if let url, url.path.contains("/.trash/") { state.document = nil }
         }
-        .onChange(of: store.currentWorkspaceID) { _, _ in
-            // Workspace switch (header menu or ⌘1–⌘9): leave a note from another workspace.
-            if let d = state.document, d.workspaceID != store.currentWorkspaceID { model.leavePopoverNote(d); state.document = nil }
+        .onChange(of: state.currentWorkspaceID) { _, _ in
+            // The popover's workspace changed (header menu, ⌘1–⌘9, removed): leave a note from another workspace.
+            if let d = state.document, d.workspaceID != state.currentWorkspaceID { model.leavePopoverNote(d); state.document = nil }
         }
     }
 }
@@ -50,9 +50,9 @@ private struct PopoverListView: View {
     private var store: NoteStore { model.store }
 
     var body: some View {
-        let notes = store.currentWorkspace == nil ? [] : store.recentNotes(limit: 50)
+        let notes = state.currentWorkspaceID.map { store.recentNotes(in: $0, limit: 50) } ?? []
         Group {
-            if store.currentWorkspace == nil {
+            if state.currentWorkspace == nil {
                 noWorkspace
             } else if notes.isEmpty {
                 emptyWorkspace
@@ -75,28 +75,34 @@ private struct PopoverListView: View {
     private var header: some View {
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
-                if let ws = store.currentWorkspace {
-                    // Custom glass capsule: a `.button`-style Menu label drops the colored dot.
-                    Menu {
-                        WorkspaceMenuItems(model: model)
-                    } label: {
-                        Text(ws.name).lineLimit(1)
+                if let ws = state.currentWorkspace {
+                    // Custom glass capsule with the colored dot. The menu is an AppKit menu: a
+                    // SwiftUI Menu in glass in the popover opened and closed again on the same click.
+                    Button { WorkspaceSwitcherMenu.show(state: state) } label: {
+                        HStack(spacing: 4) {
+                            Text(ws.name).lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                                .accessibilityHidden(true)
+                        }
+                        .foregroundStyle(Color(nsColor: Brand.ink))
+                        .contentShape(Rectangle())
                     }
-                    .menuStyle(.borderlessButton)
-                    .tint(Color(nsColor: Brand.ink))
+                    .buttonStyle(.plain)
                     .fixedSize()
                     .padding(.leading, 22)
                     .padding(.trailing, 10)
                     .frame(height: 28)
-                    .overlay(alignment: .leading) { AccentDot(accent: ws.resolvedAccent).padding(.leading, 11) }
+                    .overlay(alignment: .leading) { AccentDot(color: ws.accentColor, name: ws.accentName).padding(.leading, 11) }
                     .glassEffect(.regular, in: .capsule)
                     .help("Switch workspace")
                     .accessibilityLabel("Workspace: \(ws.name)")
                 } else {
-                    Text("Jot").font(.headline).padding(.leading, 6)
+                    Text("Nibble").font(.headline).padding(.leading, 6)
                 }
+                WorkspaceShortcuts(state: state)
                 Spacer(minLength: 0)
-                if store.currentWorkspace != nil {
+                if state.currentWorkspace != nil {
                     newNoteButton
                 }
                 Button { openInApp(nil) } label: {
@@ -130,13 +136,13 @@ private struct PopoverListView: View {
         .buttonStyle(.glassProminent)
         .buttonBorderShape(.circle)
         .accessibilityLabel("New Note")
-        .tint(model.accentColor)   // the one tinted control: the primary action
-        .keyboardShortcut("n")
-        .help("New note in \(store.currentWorkspace?.name ?? "this workspace") (⌘N)")
+        .tint(state.accentColor)   // the one tinted control: the primary action
+        .keyboardShortcut(state.app.settings.keyboardShortcut(.newNote))
+        .help(state.app.settings.help("New note in \(state.currentWorkspace?.name ?? "this workspace")", .newNote))
     }
 
     private func newNote() {
-        guard let id = store.currentWorkspaceID else { return }
+        guard let id = state.currentWorkspaceID else { return }
         do {
             state.document = try store.newNoteDocument(inWorkspace: id)
         } catch {
@@ -151,7 +157,7 @@ private struct PopoverListView: View {
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(notes) { note in
-                        NoteRow(note: note, highlighted: highlighted == note.url, accent: model.accentColor)
+                        NoteRow(note: note, highlighted: highlighted == note.url, accent: state.accentColor)
                             .id(note.url)
                             .onHover { inside in
                                 if inside { highlighted = note.url } else if highlighted == note.url { highlighted = nil }
@@ -165,7 +171,7 @@ private struct PopoverListView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
             }
-            .tint(model.accentColor)
+            .tint(state.accentColor)
             .scrollEdgeEffectStyle(.soft, for: .top)
             .focusable()
             .focused($listFocused)
@@ -198,13 +204,13 @@ private struct PopoverListView: View {
         ContentUnavailableView {
             Label("No Workspace", systemImage: "folder.badge.plus")
         } description: {
-            Text("Open Jot to choose a folder for your notes.")
+            Text("Open Nibble to choose a folder for your notes.")
         } actions: {
             Button { openInApp(nil) } label: {
-                Text("Open Jot").foregroundStyle(Color(nsColor: Brand.onAccent))
+                Text("Open Nibble").foregroundStyle(Color(nsColor: Brand.onAccent))
             }
                 .buttonStyle(.borderedProminent)
-                .tint(model.accentColor)
+                .tint(state.accentColor)
                 .focused($listFocused)
         }
     }
@@ -213,13 +219,13 @@ private struct PopoverListView: View {
         ContentUnavailableView {
             Label("No Notes Yet", systemImage: "note.text")
         } description: {
-            Text("Notes in \(store.currentWorkspace?.name ?? "this workspace") appear here, newest first.")
+            Text("Notes in \(state.currentWorkspace?.name ?? "this workspace") appear here, newest first.")
         } actions: {
             Button(action: newNote) {
                 Text("New Note").foregroundStyle(Color(nsColor: Brand.onAccent))
             }
                 .buttonStyle(.borderedProminent)
-                .tint(model.accentColor)
+                .tint(state.accentColor)
                 .focused($listFocused)
         }
     }
@@ -270,7 +276,7 @@ private struct NoteRow: View {
 // MARK: - Note
 
 private struct PopoverNoteView: View {
-    let model: AppModel
+    let state: PopoverState
     let document: NoteDocument
     let back: () -> Void
     let openInApp: () -> Void
@@ -284,8 +290,8 @@ private struct PopoverNoteView: View {
                     }
                     .buttonStyle(.glass)
                     .buttonBorderShape(.circle)
-                    .keyboardShortcut("[", modifiers: .command)
-                    .help("Back to notes")
+                    .keyboardShortcut(state.app.settings.keyboardShortcut(.backToNotes))
+                    .help(state.app.settings.help("Back to notes", .backToNotes))
                     .accessibilityLabel("Back to notes")
                     Text(title)
                         .font(.headline)
@@ -306,7 +312,7 @@ private struct PopoverNoteView: View {
             .padding(.horizontal, 12)
             .padding(.top, 10)
             .padding(.bottom, 8)
-            NoteEditorHost(model: model, document: document, isPopover: true, focusOnLoad: true)
+            NoteEditorHost(model: state, document: document, isPopover: true, focusOnLoad: true)
         }
         .background(Color(nsColor: Brand.paper))
     }
@@ -316,6 +322,112 @@ private struct PopoverNoteView: View {
         let first = document.text.prefix { $0 != "\n" }
         let t = NoteListing.plain(String(first))
         return t.isEmpty ? "New Note" : t
+    }
+}
+
+/// Shows a popover menu under the pointer once Nibble is the active app. The status item click
+/// asks for activation, but since macOS 14 it is cooperative and can land late, so the first click
+/// inside the popover may be the one that activates Nibble, and that activation closes a menu opened
+/// on the same click. So: if Nibble isn't active yet, activate and open the menu once it is.
+@MainActor
+enum PopoverMenu {
+    private static var waiting: NSObjectProtocol?
+
+    static func present(_ menu: NSMenu, event: NSEvent, in view: NSView) {
+        let point = view.convert(event.locationInWindow, from: nil)
+        if NSApp.isActive {
+            menu.popUp(positioning: nil, at: point, in: view)
+            return
+        }
+        cancelWaiting()
+        var shown = false
+        let open = { [weak view] in
+            guard !shown, let view, view.window?.isVisible == true else { return }
+            shown = true
+            cancelWaiting()
+            menu.popUp(positioning: nil, at: point, in: view)
+        }
+        waiting = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            // Let the activation finish (window ordering, key window) before tracking the menu.
+            DispatchQueue.main.async { MainActor.assumeIsolated { open() } }
+        }
+        NSApp.activate()
+        view.window?.makeKey()
+        // If activation never arrives, open anyway rather than swallowing the click.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { MainActor.assumeIsolated { open() } }
+    }
+
+    private static func cancelWaiting() {
+        if let w = waiting { NotificationCenter.default.removeObserver(w); waiting = nil }
+    }
+}
+
+/// The popover's workspace switcher as a native menu under the pointer: workspaces (the popover's
+/// own checked, ⌘1–⌘9 shown) and a Color submenu for it. Switching changes only the popover.
+@MainActor
+enum WorkspaceSwitcherMenu {
+    @MainActor private final class Target: NSObject {
+        let state: PopoverState
+        init(_ state: PopoverState) { self.state = state }
+        @objc func select(_ sender: NSMenuItem) {
+            guard let id = sender.representedObject as? UUID else { return }
+            state.selectWorkspace(id)
+        }
+        @objc func color(_ sender: NSMenuItem) {
+            guard let raw = sender.representedObject as? String, let a = WorkspaceAccent(rawValue: raw),
+                  let id = state.currentWorkspaceID else { return }
+            state.store.setAccent(a, forWorkspace: id)
+        }
+    }
+    private static var target: Target?
+
+    static func show(state: PopoverState) {
+        guard let event = NSApp.currentEvent, let view = event.window?.contentView else { return }
+        let t = Target(state)
+        target = t
+        let store = state.store
+        let menu = NSMenu()
+        for (i, ws) in store.workspaces.enumerated() {
+            let item = NSMenuItem(title: ws.name, action: #selector(Target.select(_:)), keyEquivalent: i < 9 ? "\(i + 1)" : "")
+            item.keyEquivalentModifierMask = .command
+            item.target = t
+            item.representedObject = ws.id
+            item.image = ws.swatchImage()
+            item.state = ws.id == state.currentWorkspaceID ? .on : .off
+            menu.addItem(item)
+        }
+        if let cur = state.currentWorkspace {
+            menu.addItem(.separator())
+            let colors = NSMenu()
+            for a in WorkspaceAccent.allCases {
+                let item = NSMenuItem(title: a.displayName, action: #selector(Target.color(_:)), keyEquivalent: "")
+                item.target = t
+                item.representedObject = a.rawValue
+                item.image = a.swatchImage()
+                item.state = cur.customColor == nil && cur.resolvedAccent == a ? .on : .off
+                colors.addItem(item)
+            }
+            let colorItem = NSMenuItem(title: "Color", action: nil, keyEquivalent: "")
+            colorItem.submenu = colors
+            menu.addItem(colorItem)
+        }
+        PopoverMenu.present(menu, event: event, in: view)
+    }
+}
+
+/// ⌘1–⌘9 switch the popover's workspace (the switcher menu is only built when opened).
+private struct WorkspaceShortcuts: View {
+    let state: PopoverState
+    var body: some View {
+        ZStack {
+            ForEach(Array(state.store.workspaces.prefix(9).enumerated()), id: \.element.id) { i, ws in
+                Button("") { state.selectWorkspace(ws.id) }
+                    .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: .command)
+            }
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .accessibilityHidden(true)
     }
 }
 
@@ -338,8 +450,8 @@ enum MoreMenu {
         settings.target = t
         menu.addItem(settings)
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Quit Jot", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
-        NSMenu.popUpContextMenu(menu, with: event, for: view)
+        menu.addItem(NSMenuItem(title: "Quit Nibble", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        PopoverMenu.present(menu, event: event, in: view)
     }
 }
 

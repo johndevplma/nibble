@@ -4,24 +4,24 @@ import Testing
 
 @MainActor @Suite struct AccentAssignmentTests {
     @Test func nextPicksFirstUnusedThenWrapsAround() {
-        #expect(WorkspaceAccent.next(after: []) == .ember)
-        #expect(WorkspaceAccent.next(after: [.ember, .forest]) == .blue)
+        #expect(WorkspaceAccent.next(after: []) == .midnight)
+        #expect(WorkspaceAccent.next(after: [.midnight, .forest]) == .ember)
         let all = WorkspaceAccent.allCases
-        #expect(WorkspaceAccent.next(after: all) == .ember)                 // all used once → wrap
-        #expect(WorkspaceAccent.next(after: all + [.ember]) == .blue)       // least used next
-        #expect(WorkspaceAccent.next(after: all + all) == .ember)
+        #expect(WorkspaceAccent.next(after: all) == .midnight)              // all used once → wrap
+        #expect(WorkspaceAccent.next(after: all + [.midnight]) == .ember)       // least used next
+        #expect(WorkspaceAccent.next(after: all + all) == .midnight)
     }
 
     @Test func newWorkspacesGetNextUnusedColors() {
         let f = Fixture()
-        #expect(f.ws.accent == .ember)
+        #expect(f.ws.accent == .midnight)
         var made: [WorkspaceAccent?] = []
         for i in 0..<9 {
             let u = f.root.deletingLastPathComponent().appendingPathComponent("JotAccent-\(UUID().uuidString)-\(i)")
             try! FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
             made.append(f.store.addWorkspace(url: u).accent)
         }
-        #expect(made == [.blue, .forest, .plum, .graphite, .rose, .teal, .ochre, .midnight, .ember])
+        #expect(made == [.ember, .blue, .forest, .plum, .graphite, .rose, .teal, .ochre, .midnight])
     }
 
     @Test func accentPersistsAndIsNotWrittenIntoTheFolder() {
@@ -45,10 +45,10 @@ import Testing
         d.set(Data(json.utf8), forKey: "jot.workspaces")
         let store = NoteStore(defaults: d, watchFileSystem: false)
         #expect(store.workspaces.map(\.id) == [a, b, c])
-        #expect(store.workspaces.map(\.accent) == [.ember, .forest, .blue])
+        #expect(store.workspaces.map(\.accent) == [.midnight, .forest, .ember])
         // Assigned colors are written back.
         let again = NoteStore(defaults: d, watchFileSystem: false)
-        #expect(again.workspaces.map(\.accent) == [.ember, .forest, .blue])
+        #expect(again.workspaces.map(\.accent) == [.midnight, .forest, .ember])
         d.removePersistentDomain(forName: suite)
     }
 
@@ -94,14 +94,15 @@ import Testing
         _ = f.write("Projects/Plan.md", "Plan")
         let doc = try f.store.newNoteDocument(inWorkspace: f.ws.id)
         #expect(doc.url.deletingLastPathComponent().path == f.root.path)
-        #expect(doc.url.lastPathComponent == "Untitled.md")
+        let created = NoteFileName.parse(doc.url.deletingPathExtension().lastPathComponent)
+        #expect(created.prefix != nil && created.title == "Untitled")
         #expect(f.store.trees[f.ws.id]?.contains { $0.url.path == doc.url.path } == true)
         #expect(doc === f.store.document(for: doc.url))      // the one shared NoteDocument
         doc.setText("Groceries\n- milk", from: nil)
         f.store.flush(doc)                                     // popover close / back
-        #expect(doc.url.lastPathComponent == "Groceries.md")
+        #expect(doc.url.lastPathComponent == "\(created.prefix!) Groceries.md")   // prefix kept
         #expect(f.read(doc.url) == "Groceries\n- milk")
-        #expect(!f.exists("Untitled.md"))
+        #expect(!f.exists("\(created.prefix!) Untitled.md"))
     }
 
     @Test func secondNewNoteGetsUniqueName() throws {
@@ -109,7 +110,7 @@ import Testing
         let a = try f.store.newNoteDocument(inWorkspace: f.ws.id)
         let b = try f.store.newNoteDocument(inWorkspace: f.ws.id)
         #expect(a.url != b.url)
-        #expect(b.url.lastPathComponent == "Untitled 2.md")
+        #expect(NoteFileName.parse(b.url.deletingPathExtension().lastPathComponent).title == "Untitled")   // no " 2"
     }
 }
 
@@ -133,5 +134,41 @@ import Testing
         let u = f.write("Empty.md", "")
         #expect(!f.store.discardIfUntouched(f.store.document(for: u)))
         #expect(f.exists("Empty.md"))
+    }
+}
+
+@Suite struct HexColorTests {
+    @Test func parsesAndFormats() {
+        #expect(HexColor("#191919")?.hex == "#191919")
+        #expect(HexColor("1e1e1e")?.hex == "#1E1E1E")
+        #expect(HexColor("#FFF") == nil)
+        #expect(HexColor("#GG0000") == nil)
+        #expect(HexColor(red: 1.2, green: -1, blue: 0.5).hex == "#FF0080")
+    }
+    @Test func listShadeMovesAwayFromPaper() {
+        let p = HexColor("#191919")!
+        #expect(PaperPreference.listShade(of: p, dark: true).red > p.red)
+        #expect(PaperPreference.listShade(of: HexColor("#FFFFFF")!, dark: false).red < 1)
+    }
+    @Test func paperPreferenceRoundTrips() {
+        let d = UserDefaults(suiteName: "JotPaper-\(UUID().uuidString)")!
+        PaperPreference.save(HexColor("#123456"), PaperPreference.darkKey, to: d)
+        #expect(PaperPreference.load(PaperPreference.darkKey, from: d)?.hex == "#123456")
+        PaperPreference.save(nil, PaperPreference.darkKey, to: d)
+        #expect(PaperPreference.load(PaperPreference.darkKey, from: d) == nil)
+    }
+}
+
+@MainActor @Suite struct CustomAccentTests {
+    @Test func customColorPersistsAndPaletteClearsIt() {
+        let f = Fixture()
+        f.store.setCustomColor(HexColor("#336699")!, forWorkspace: f.ws.id)
+        var reloaded = NoteStore(defaults: f.defaults, watchFileSystem: false)
+        #expect(reloaded.workspaces.first?.customColor == "#336699")
+        #expect(reloaded.workspaces.first?.resolvedCustomColor == HexColor("#336699"))
+        f.store.setAccent(f.ws.resolvedAccent, forWorkspace: f.ws.id)   // same palette color still clears custom
+        reloaded = NoteStore(defaults: f.defaults, watchFileSystem: false)
+        #expect(reloaded.workspaces.first?.customColor == nil)
+        #expect(f.names().isEmpty)
     }
 }

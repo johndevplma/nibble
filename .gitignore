@@ -6,3 +6,4 @@ progress/
 .swiftpm/
 build-impl/
 build-*/
+.claude/settings.local.json

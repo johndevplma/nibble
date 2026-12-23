@@ -2,10 +2,11 @@ import AppKit
 import JotCore
 import SwiftUI
 
-/// Middle column on PaperList: the notes in the selected scope, or search results.
+/// The sidebar's note section: the notes in the selected scope, or search results.
 /// Always derived from `store.trees` (via `notes(in:)` / `searchNotes`), so watcher refreshes show up.
+/// Its rows sit inside the sidebar `List`.
 struct NoteListView: View {
-    let model: AppModel
+    let model: WindowModel
     private var actions: MainActions { model.mainActions }
     private var store: NoteStore { model.store }
 
@@ -14,33 +15,28 @@ struct NoteListView: View {
 
     var body: some View {
         let sort = model.settings.noteSort
-        let notes = searching ? store.searchNotes(query, sort: sort) : store.notes(in: model.listScope, sort: sort)
+        let notes = model.currentWorkspaceID.map { id in
+            searching ? store.searchNotes(query, in: id, sort: sort) : store.notes(in: model.listScope, workspace: id, sort: sort)
+        } ?? []
         let showFolder = searching || model.listScope == .allNotes
         // Pinned notes lead the list (not search results); labeled only when both groups show.
         let pinnedCount = searching ? 0 : notes.prefix { $0.pinned }.count
         let sectioned = pinnedCount > 0 && pinnedCount < notes.count
-        VStack(spacing: 0) {
-            header(count: notes.count)
-            if notes.isEmpty {
-                emptyState
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 2) {
-                        ForEach(Array(notes.enumerated()), id: \.element.id) { i, n in
-                            if sectioned, i == 0 { sectionLabel("Pinned") }
-                            if sectioned, i == pinnedCount { sectionLabel("Notes").padding(.top, 8) }
-                            NoteListRow(note: n, showFolder: showFolder, showPin: !sectioned && n.pinned,
-                                        dateField: sort.field, model: model)
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 12)
+        header(count: notes.count)
+            .sidebarContentRow()
+        if notes.isEmpty {
+            emptyState.sidebarContentRow()
+        } else {
+            ForEach(Array(notes.enumerated()), id: \.element.id) { i, n in
+                VStack(spacing: 0) {
+                    if sectioned, i == 0 { sectionLabel("Pinned") }
+                    if sectioned, i == pinnedCount { sectionLabel("Notes").padding(.top, 8) }
+                    NoteListRow(note: n, showFolder: showFolder, showPin: !sectioned && n.pinned,
+                                dateField: sort.field, model: model)
                 }
-                .scrollEdgeEffectStyle(.soft, for: .top)
+                .sidebarContentRow()
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Color.paperList.ignoresSafeArea())
     }
 
     private var scopeTitle: String {
@@ -48,7 +44,7 @@ struct NoteListView: View {
         switch model.listScope {
         case .allNotes: return "All Notes"
         case .folder(let u):
-            if u.path == store.currentWorkspace?.url.path { return store.currentWorkspace?.name ?? u.lastPathComponent }
+            if u.path == model.currentWorkspace?.url.path { return model.currentWorkspace?.name ?? u.lastPathComponent }
             return u.lastPathComponent
         }
     }
@@ -78,9 +74,10 @@ struct NoteListView: View {
             .help("Sort notes by \(model.settings.noteSort.field.displayName)")
             .accessibilityLabel("Sort Notes")
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 10)
-        .padding(.bottom, 8)
+        .padding(.leading, SidebarContentMetrics.textLeading)
+        .padding(.trailing, SidebarContentMetrics.trailing)
+        .padding(.top, 4)
+        .padding(.bottom, 4)
     }
 
     private func sectionLabel(_ title: String) -> some View {
@@ -88,7 +85,8 @@ struct NoteListView: View {
             .font(.caption.weight(.semibold))
             .foregroundStyle(Color.inkSecondary)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10)
+            .padding(.leading, SidebarContentMetrics.textLeading)
+        .padding(.trailing, SidebarContentMetrics.trailing)
             .padding(.top, 2)
             .padding(.bottom, 2)
             .accessibilityAddTraits(.isHeader)
@@ -96,17 +94,73 @@ struct NoteListView: View {
 
     @ViewBuilder private var emptyState: some View {
         if searching {
-            PaperEmptyState(symbol: "magnifyingglass", title: "No results for “\(query)”",
+            SidebarEmptyState(symbol: "magnifyingglass", title: "No results for “\(query)”",
                        message: "Check the spelling or try another word. Search covers titles and note text in this workspace.")
-        } else if case .folder(let u) = model.listScope, u.path != store.currentWorkspace?.url.path {
-            PaperEmptyState(symbol: "folder", title: "This folder is empty",
+        } else if case .folder(let u) = model.listScope, u.path != model.currentWorkspace?.url.path {
+            SidebarEmptyState(symbol: "folder", title: "This folder is empty",
                        message: "New notes you create here are saved in “\(u.lastPathComponent)”.",
                        actionTitle: "New Note", accent: model.accentColor) { actions.newNote(model, in: u) }
         } else {
-            PaperEmptyState(symbol: "square.and.pencil", title: "No notes yet",
+            SidebarEmptyState(symbol: "square.and.pencil", title: "No notes yet",
                        message: "Notes you write in this workspace appear here.",
                        actionTitle: "New Note", accent: model.accentColor) { actions.newNote(model) }
         }
+    }
+}
+
+/// Empty notes / Trash section in the sidebar: a short centered block. The message reserves
+/// its lines up front, since sidebar `List` rows keep the height they are first measured at.
+struct SidebarEmptyState: View {
+    let symbol: String
+    let title: String
+    let message: String
+    var actionTitle: String? = nil
+    var accent: Color = .accentColor
+    var action: (() -> Void)? = nil
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: symbol)
+                .font(.system(size: 22, weight: .light))
+                .foregroundStyle(Color.inkSecondary.opacity(0.7))
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(Color.ink)
+                .multilineTextAlignment(.center)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(Color.inkSecondary)
+                .multilineTextAlignment(.center)
+                .lineLimit(4, reservesSpace: true)
+            if let actionTitle, let action {
+                AccentButton(title: actionTitle, accent: accent, action: action)
+                    .padding(.top, 4)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 16)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+enum SidebarContentMetrics {
+    /// Leading padding inside a content row that lines its text up with the sidebar row icons.
+    static let textLeading: CGFloat = 20
+    /// Leading padding for a content row that starts with a 20pt icon frame (Trash items),
+    /// lining it up with the sidebar row icons.
+    static let iconLeading: CGFloat = 15
+    static let trailing: CGFloat = 10
+}
+
+extension View {
+    /// A content row in the sidebar `List` (notes, Trash items): no system background or
+    /// separator; the row draws its own selection and hover. The negative insets cancel the
+    /// sidebar's row margins so the row spans the same width as the All Notes / folder pills.
+    func sidebarContentRow() -> some View {
+        listRowInsets(EdgeInsets(top: 1, leading: -15, bottom: 1, trailing: -6))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
     }
 }
 
@@ -139,7 +193,7 @@ struct NoteListRow: View {
     let showPin: Bool
     /// Date Created sort shows the creation date; otherwise the date edited.
     let dateField: NoteSort.Field
-    let model: AppModel
+    let model: WindowModel
 
     @State private var hovering = false
     private var actions: MainActions { model.mainActions }
@@ -185,7 +239,7 @@ struct NoteListRow: View {
             }
             .font(.callout)
             if showFolder {
-                Label(note.folder.isEmpty ? (model.store.currentWorkspace?.name ?? "") : note.folder,
+                Label(note.folder.isEmpty ? (model.currentWorkspace?.name ?? "") : note.folder,
                       systemImage: "folder")
                     .font(.caption)
                     .foregroundStyle(secondary)
@@ -193,7 +247,8 @@ struct NoteListRow: View {
                     .labelStyle(CompactLabelStyle())
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.leading, SidebarContentMetrics.textLeading)
+        .padding(.trailing, SidebarContentMetrics.trailing)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
@@ -202,8 +257,15 @@ struct NoteListRow: View {
         }
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .onHover { hovering = $0 }
-        .onTapGesture { if actions.renamingPath != note.url.path { model.open(note.url) } }
+        .onTapGesture {
+            // ⌘- or ⌥-click opens the note in a new window.
+            guard actions.renamingPath != note.url.path else { return }
+            let mods = NSEvent.modifierFlags
+            model.app.openNote(note.url, from: model, newWindow: mods.contains(.command) || mods.contains(.option))
+        }
         .contextMenu {
+            Button("Open in New Window") { model.app.openNote(note.url, from: model, newWindow: true) }
+            Divider()
             Button(note.pinned ? "Unpin Note" : "Pin Note") { model.store.setPinned(!note.pinned, for: note.url) }
             Divider()
             Button("Rename") { actions.renamingPath = note.url.path }

@@ -21,7 +21,7 @@ import Testing
     @Test func sortsByEachFieldBothWays() {
         let f = fixture()
         func titles(_ field: NoteSort.Field, _ asc: Bool) -> [String] {
-            f.store.notes(in: .allNotes, sort: NoteSort(field: field, ascending: asc)).map(\.title)
+            f.store.notes(in: .allNotes, workspace: f.ws.id, sort: NoteSort(field: field, ascending: asc)).map(\.title)
         }
         #expect(titles(.edited, false) == ["B", "a", "C"])
         #expect(titles(.edited, true) == ["C", "a", "B"])
@@ -29,8 +29,8 @@ import Testing
         #expect(titles(.created, true) == ["B", "a", "C"])
         #expect(titles(.title, true) == ["a", "B", "C"])     // case-insensitive
         #expect(titles(.title, false) == ["C", "B", "a"])
-        #expect(f.store.notes(in: .allNotes).map(\.title) == ["B", "a", "C"])   // default: edited, newest first
-        #expect(f.store.searchNotes("a", sort: NoteSort(field: .title, ascending: true)).map(\.title) == ["a"])
+        #expect(f.store.notes(in: .allNotes, workspace: f.ws.id).map(\.title) == ["B", "a", "C"])   // default: edited, newest first
+        #expect(f.store.searchNotes("a", in: f.ws.id, sort: NoteSort(field: .title, ascending: true)).map(\.title) == ["a"])
     }
 
     @Test func pinnedNotesLeadInSortOrderButNotInSearchOrRecents() {
@@ -38,14 +38,14 @@ import Testing
         f.store.setPinned(true, for: f.root.appendingPathComponent("Work/C.md"))
         f.store.setPinned(true, for: f.root.appendingPathComponent("a.md"))
         let byTitle = NoteSort(field: .title, ascending: false)
-        let list = f.store.notes(in: .allNotes, sort: byTitle)
+        let list = f.store.notes(in: .allNotes, workspace: f.ws.id, sort: byTitle)
         #expect(list.map(\.title) == ["C", "a", "B"])
         #expect(list.map(\.pinned) == [true, true, false])
-        #expect(f.store.notes(in: .allNotes).map(\.title) == ["a", "C", "B"])
-        #expect(f.store.notes(in: .folder(f.root)).map(\.title) == ["a", "B"])
-        #expect(f.store.recentNotes().map(\.title) == ["B", "a", "C"])
+        #expect(f.store.notes(in: .allNotes, workspace: f.ws.id).map(\.title) == ["a", "C", "B"])
+        #expect(f.store.notes(in: .folder(f.root), workspace: f.ws.id).map(\.title) == ["a", "B"])
+        #expect(f.store.recentNotes(in: f.ws.id).map(\.title) == ["B", "a", "C"])
         f.store.setPinned(false, for: f.root.appendingPathComponent("a.md"))
-        #expect(f.store.notes(in: .allNotes).map(\.title) == ["C", "B", "a"])
+        #expect(f.store.notes(in: .allNotes, workspace: f.ws.id).map(\.title) == ["C", "B", "a"])
     }
 
     @Test func pinsPersistAndFollowRenameMoveAndTrash() throws {
@@ -87,7 +87,7 @@ import Testing
         #expect(f.read(u) == "A\nmore")
         let created = try u.resourceValues(forKeys: [.creationDateKey]).creationDate
         #expect(created == date(0))
-        #expect(f.store.notes(in: .allNotes).first?.created == date(0))
+        #expect(f.store.notes(in: .allNotes, workspace: f.ws.id).first?.created == date(0))
     }
 
     @Test func sortSettingLoadsAndSaves() {
