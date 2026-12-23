@@ -12,14 +12,19 @@ A small, fast notes app for macOS. Every note is a plain Markdown file in a fold
 
 The [user guide](docs/GUIDE.md) covers every feature and shortcut.
 
-## Requirements
+## Install
 
-- macOS 26 or later
-- Xcode with Swift 6.2 or later, to build it
+You need a Mac with Apple silicon (M1 or later) and macOS 26 or later.
 
-There are no third-party packages to download.
+1. Download the zip from the [latest release](https://github.com/johndevplma/nibble/releases/latest) and open it.
+2. Drag **Nibble** to your Applications folder and open it. macOS will say it can't verify the app, because this version hasn't been checked by Apple. Close that message.
+3. Go to System Settings → Privacy & Security, scroll down to the message about Nibble, and click **Open Anyway**.
 
-## Build and install
+You only do step 3 once per version. If you'd rather not, you can build Nibble yourself.
+
+## Build it yourself
+
+You need Xcode with Swift 6.2 or later. There are no third-party packages to download.
 
 ```bash
 CONFIG=release ./scripts/build-app.sh
@@ -67,7 +72,7 @@ NIBBLE_DEFAULTS_SUITE=nibble.test NIBBLE_FIXTURE_WORKSPACES=/tmp/nibble-notes bu
 
 ## Share it with other people
 
-A normal build is signed only for your own use. On another Mac, macOS blocks it because it can't tell who made it. To avoid that, sign it with a Developer ID certificate and have Apple check it ("notarize" it). This needs a paid [Apple Developer Program](https://developer.apple.com/programs/) membership.
+A normal build has no verified developer. On another Mac, macOS blocks it until the person chooses Open Anyway. To avoid that, sign it with a Developer ID certificate and have Apple check it ("notarize" it). This needs a paid [Apple Developer Program](https://developer.apple.com/programs/) membership.
 
 **Once per Mac**
 
@@ -119,7 +124,7 @@ A normal build is signed only for your own use. On another Mac, macOS blocks it 
    ditto -c -k --keepParent build/Nibble.app build/Nibble.zip
    ```
 
-The build runs only on Macs with the same kind of chip as yours.
+Build on an Apple silicon Mac; the app runs only on the kind of chip it was built on.
 
 ## Credits
 
