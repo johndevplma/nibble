@@ -32,6 +32,20 @@ final class JotLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     var reduceMotionOverride: Bool?
     var reduceMotion: Bool { reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
+    /// Pane editors: line 0 (the lead-in line) lays out with zero height and draws nothing, so
+    /// the pane's first real line is line 1. Set by the controller (`hidesFirstLine`).
+    var hidesFirstLine = false
+
+    /// End of the lead-in line including its line break (0 when the lead-in is off). Edits to the
+    /// lead-in are refused, so deriving it from the text each time is cheap and always current.
+    var leadInEnd: Int {
+        guard hidesFirstLine, let s = textStorage else { return 0 }
+        let ns = s.string as NSString
+        var i = 0
+        while i < ns.length { if ns.character(at: i) == 0x0A { return i + 1 }; i += 1 }
+        return ns.length
+    }
+
     override init() {
         super.init()
         delegate = self
@@ -95,6 +109,13 @@ final class JotLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         guard let s = textStorage else { return false }
         let cr = characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
         guard cr.length > 0 else { return false }
+        if hidesFirstLine, NSMaxRange(cr) <= leadInEnd {
+            // Lead-in line: no height at all (paragraph spacing included).
+            lineFragmentRect.pointee.size.height = 0
+            lineFragmentUsedRect.pointee.size.height = 0
+            baselineOffset.pointee = 0
+            return true
+        }
         guard NSMaxRange(collapsedRun(at: cr.location, in: cr)) >= NSMaxRange(cr) else {
             return addFooterRoomBeforeFinalCollapsedText(cr, lineFragmentRect)
         }
@@ -508,6 +529,16 @@ final class JotLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     // MARK: Decorations
 
     override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        var glyphsToShow = glyphsToShow
+        if hidesFirstLine {
+            // Nothing is drawn for the lead-in line, whatever it holds.
+            let leadGlyphs = NSMaxRange(glyphRange(forCharacterRange: NSRange(location: 0, length: leadInEnd), actualCharacterRange: nil))
+            if glyphsToShow.location < leadGlyphs {
+                let end = NSMaxRange(glyphsToShow)
+                glyphsToShow = NSRange(location: leadGlyphs, length: max(0, end - leadGlyphs))
+            }
+            if glyphsToShow.length == 0 { return }
+        }
         super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
         guard let storage = textStorage, let container = textContainers.first else { return }
         let charRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)

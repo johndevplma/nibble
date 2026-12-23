@@ -46,8 +46,11 @@ struct StoreSyncTests {
         _ = f.write("n.md", "n\ntheirs")
         f.store.checkForExternalChanges(workspaceID: f.ws.id)
         #expect(f.read(u) == "n\nmine" && d.text == "n\nmine" && !d.isDirty)
-        let copies = f.names().filter { $0.hasPrefix("n (conflict ") && $0.hasSuffix(").md") }
+        // The copy is a new note: its own prefix, then the title part and the conflict marker.
+        let copies = f.names().filter { $0.hasSuffix(").md") }
         #expect(copies.count == 1)
+        let parts = NoteFileName.parse(String(copies[0].dropLast(3)))
+        #expect(parts.prefix != nil && parts.title.hasPrefix("n (conflict "))
         #expect(f.read(f.root.appendingPathComponent(copies[0])) == "n\ntheirs")
     }
 
@@ -75,7 +78,7 @@ struct StoreSyncTests {
         let d = s.document(for: u)
         d.setText("Renamed\nx", from: nil)
         try await Task.sleep(for: .milliseconds(300))
-        #expect(d.url.lastPathComponent == "Renamed.md")
+        #expect(NoteFileName.parse(d.url.deletingPathExtension().lastPathComponent).title == "Renamed")
         #expect((try? String(contentsOf: d.url, encoding: .utf8)) == "Renamed\nx")
     }
 }

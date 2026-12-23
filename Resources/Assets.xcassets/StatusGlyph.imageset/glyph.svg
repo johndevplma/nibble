@@ -1,5 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18">
-  <path d="M4.5 2.25 H10.5 L14.25 6 V14.25 a1.5 1.5 0 0 1 -1.5 1.5 H4.5 a1.5 1.5 0 0 1 -1.5 -1.5 V3.75 a1.5 1.5 0 0 1 1.5 -1.5 Z" fill="none" stroke="#000" stroke-width="1.35" stroke-linejoin="round"/>
-  <path d="M5.75 7.5 H9.5 M5.75 10 H10.75" stroke="#000" stroke-width="1.35" stroke-linecap="round"/>
-  <path d="M10.75 11.25 V13.75" stroke="#000" stroke-width="1.7" stroke-linecap="round"/>
+  <g transform="translate(9.25 8.75) rotate(-45)" fill="#000">
+    <path fill-rule="evenodd" d="M10.2 0 Q10.2 0.55 9.7 0.7 Q5 1.9 1.3 4.35 Q0.6 4.8 -0.1 4.45 Q-2.4 3.4 -5 2.9 V-2.9 Q-2.4 -3.4 -0.1 -4.45 Q0.6 -4.8 1.3 -4.35 Q5 -1.9 9.7 -0.7 Q10.2 -0.55 10.2 0 Z M1.36 0.5 H6.2 A0.5 0.5 0 0 0 6.2 -0.5 H1.36 A1.45 1.45 0 1 0 1.36 0.5 Z"/>
+    <rect x="-8.2" y="-3.5" width="2" height="7" rx="0.7"/>
+  </g>
 </svg>

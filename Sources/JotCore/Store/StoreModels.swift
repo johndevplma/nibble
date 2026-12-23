@@ -6,19 +6,24 @@ public struct Workspace: Identifiable, Codable, Hashable {
     /// Lives only in UserDefaults with the workspace list (never in the folder). Lists saved
     /// before accents existed decode with nil; the store assigns colors on load.
     public var accent: WorkspaceAccent?
+    /// A custom color (`#RRGGBB`) chosen in Settings; when set it wins over `accent`.
+    public var customColor: String?
     public var name: String { url.lastPathComponent }
     public init(id: UUID = UUID(), url: URL, accent: WorkspaceAccent? = nil) { self.id = id; self.url = url; self.accent = accent }
 
     /// The accent to draw with (assigned workspaces always have one).
-    public var resolvedAccent: WorkspaceAccent { accent ?? .ember }
+    public var resolvedAccent: WorkspaceAccent { accent ?? .standard }
+    /// The custom color, when one is set and valid.
+    public var resolvedCustomColor: HexColor? { customColor.flatMap(HexColor.init) }
 
-    private enum CodingKeys: String, CodingKey { case id, url, accent }
+    private enum CodingKeys: String, CodingKey { case id, url, accent, customColor }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
         url = try c.decode(URL.self, forKey: .url)
         // Unknown raw values (a palette color removed later) fall back to reassignment.
         accent = (try? c.decodeIfPresent(String.self, forKey: .accent)).flatMap { $0.flatMap(WorkspaceAccent.init(rawValue:)) }
+        customColor = (try? c.decodeIfPresent(String.self, forKey: .customColor)).flatMap { $0.flatMap(HexColor.init)?.hex }
     }
 }
 
@@ -30,6 +35,7 @@ public struct FolderItem: Hashable {
 
 public struct NoteItem: Hashable {
     public var url: URL
+    /// The note's first line as shown in the app (`TitleSanitizer.displayTitle`), never the file name.
     public var title: String
     public var modified: Date
     public var created: Date

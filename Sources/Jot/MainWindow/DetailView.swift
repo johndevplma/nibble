@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Right column on paper: the editor, the Trash, or an empty state.
 struct DetailView: View {
-    let model: AppModel
+    let model: WindowModel
 
     var body: some View {
         ZStack {
@@ -17,7 +17,8 @@ struct DetailView: View {
                     .id("trash")
             } else {
                 PaperEmptyState(symbol: "doc.text", title: "Select a note",
-                                message: "Choose a note from the list, or press ⌘N to start a new one.")
+                                message: model.app.settings.shortcuts[.newNote].map { "Choose a note from the list, or press \($0.display) to start a new one." }
+                                    ?? "Choose a note from the list, or start a new one.")
                     .id("select")
             }
         }
@@ -25,48 +26,39 @@ struct DetailView: View {
     }
 }
 
-/// Trash in the list column (PaperList): a quiet list with Restore per item and Empty Trash… (confirmed).
+/// Trash in the sidebar's note section: a quiet list with Restore per item and Empty Trash… (confirmed).
 struct TrashListView: View {
-    let model: AppModel
+    let model: WindowModel
     private var actions: MainActions { model.mainActions }
 
     var body: some View {
         let _ = actions.trashVersion
         let _ = model.store.trees   // re-read the manifest whenever the watcher refreshes the workspace
-        let items = model.store.currentWorkspace.map { model.store.trashItems(workspaceID: $0.id) } ?? []
-        VStack(spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("Trash")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(Color.ink)
-                Spacer(minLength: 4)
-                Button("Empty Trash…", role: .destructive) { actions.confirmEmptyTrash = true }
-                    .controlSize(.small)
-                    .disabled(items.isEmpty)
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 10)
-            .padding(.bottom, 8)
-            if items.isEmpty {
-                PaperEmptyState(symbol: "trash", title: "Trash is empty",
-                                message: "Notes and folders you delete stay here until you empty the Trash.")
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(items) { item in
-                            TrashRow(item: item) { actions.restore(model, item) }
-                            if item.id != items.last?.id {
-                                Divider().padding(.leading, 38)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 12)
-                }
+        let items = model.currentWorkspace.map { model.store.trashItems(workspaceID: $0.id) } ?? []
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("Trash")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(Color.ink)
+            Spacer(minLength: 4)
+            Button("Empty Trash…", role: .destructive) { actions.confirmEmptyTrash = true }
+                .controlSize(.small)
+                .disabled(items.isEmpty)
+        }
+        .padding(.leading, SidebarContentMetrics.textLeading)
+        .padding(.trailing, SidebarContentMetrics.trailing)
+        .padding(.top, 4)
+        .padding(.bottom, 4)
+        .sidebarContentRow()
+        if items.isEmpty {
+            SidebarEmptyState(symbol: "trash", title: "Trash is empty",
+                              message: "Notes and folders you delete stay here until you empty the Trash.")
+                .sidebarContentRow()
+        } else {
+            ForEach(items) { item in
+                TrashRow(item: item) { actions.restore(model, item) }
+                    .sidebarContentRow()
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Color.paperList.ignoresSafeArea())
     }
 }
 
@@ -100,11 +92,12 @@ struct TrashRow: View {
                 .help("Put it back in \(location)")
         }
         .padding(.vertical, 8)
-        .padding(.horizontal, 10)
+        .padding(.leading, SidebarContentMetrics.iconLeading)
+        .padding(.trailing, SidebarContentMetrics.trailing)
     }
 
     private var displayName: String {
-        item.isFolder ? item.name : (item.name as NSString).deletingPathExtension
+        item.isFolder ? item.name : NoteFileName.parse((item.name as NSString).deletingPathExtension).title
     }
 
     private var location: String {
@@ -115,7 +108,7 @@ struct TrashRow: View {
 
 /// First run: no workspace yet. Full window, paper surface.
 struct WelcomeView: View {
-    let model: AppModel
+    let model: WindowModel
 
     var body: some View {
         VStack(spacing: 14) {
@@ -127,7 +120,7 @@ struct WelcomeView: View {
                 .font(.title.weight(.semibold))
                 .foregroundStyle(Color.ink)
                 .multilineTextAlignment(.center)
-            Text("Jot saves every note as a plain Markdown file in a folder you pick. Your notes stay on your disk, readable by any app.")
+            Text("Nibble saves every note as a plain Markdown file in a folder you pick. Your notes stay on your disk, readable by any app.")
                 .font(.body)
                 .foregroundStyle(Color.inkSecondary)
                 .multilineTextAlignment(.center)

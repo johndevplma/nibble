@@ -12,11 +12,16 @@ public final class NoteDocument: Identifiable {
 
     /// Text last read from or written to disk; used to ignore our own writes.
     @ObservationIgnored var syncedText: String
+    /// File-name title (`TitleSanitizer.baseName`) of the text as last read from disk. A note whose
+    /// name has no prefix (older versions, added from outside) is renamed only once its first line
+    /// changes from this, so merely opening or editing its body keeps its name.
+    @ObservationIgnored var diskTitle: String
     @ObservationIgnored weak var store: NoteStore?
     @ObservationIgnored private var observers: [UUID: (owner: WeakBox, handler: (String) -> Void)] = [:]
 
     init(url: URL, text: String, workspaceID: UUID, store: NoteStore) {
         self.url = url; self.text = text; self.syncedText = text
+        self.diskTitle = TitleSanitizer.baseName(forText: text)
         self.workspaceID = workspaceID; self.store = store
     }
 
@@ -44,6 +49,7 @@ public final class NoteDocument: Identifiable {
     /// Text came from disk: replace without marking dirty and tell every observer.
     func applyDiskText(_ t: String) {
         syncedText = t
+        diskTitle = TitleSanitizer.baseName(forText: t)
         isDirty = false
         guard t != text else { return }
         text = t

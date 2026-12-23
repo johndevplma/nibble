@@ -200,10 +200,12 @@ import Testing
 }
 
 @MainActor @Suite struct CheckboxKey {
-    @Test func cmdLAllCasesAndUndo() {
+    @Test func cmdLCyclesAndUndo() {
         let (c, d) = makeEditor("T\nmilk")
         c.caret(6)
         #expect(c.key("l", .command))
+        #expect(c.string == "T\n- milk")
+        c.checkboxCommand()
         #expect(c.string == "T\n- [ ] milk")
         c.reduceMotionOverride = false
         c.checkboxCommand()
@@ -211,7 +213,7 @@ import Testing
         #expect(c.layout.checkAnimations[2] != nil)
         c.endEvent()
         c.checkboxCommand()
-        #expect(d.text == "T\n- [ ] milk")
+        #expect(d.text == "T\n- milk")
         c.textView.undoManager?.undo()
         #expect(c.string == "T\n- [x] milk")
     }
@@ -229,18 +231,51 @@ import Testing
         let (c, _) = makeEditor("T\n\n- b\n1. n")
         c.caret(2)
         c.checkboxCommand()
-        #expect(c.string == "T\n- [ ] \n- b\n1. n")
-        #expect(c.textView.selectedRange().location == 8)
+        #expect(c.string == "T\n- \n- b\n1. n")
+        #expect(c.textView.selectedRange().location == 4)
         c.type("a")
-        #expect(c.string == "T\n- [ ] a\n- b\n1. n")
+        #expect(c.string == "T\n- a\n- b\n1. n")
         c.endEvent()
         c.textView.setSelectedRange(NSRange(location: 2, length: c.string.utf16.count - 2))
         c.checkboxCommand()
         #expect(c.string == "T\n- [ ] a\n- [ ] b\n1. n")
         c.textView.undoManager?.undo()
-        #expect(c.string == "T\n- [ ] a\n- b\n1. n")
+        #expect(c.string == "T\n- a\n- b\n1. n")
         let (code, _) = makeEditor("T\n```\nx")
         code.caret(7); code.checkboxCommand()
         #expect(code.string == "T\n```\nx")
+    }
+}
+
+@MainActor @Suite struct LineDeleteKeys {
+    @Test func cmdDeleteToLineStartThenJoins() {
+        let (c, _) = makeEditor("T\nfirst\nsecond line")
+        c.caret(c.string.utf16.count)
+        c.textView.deleteToBeginningOfLine(nil)
+        #expect(c.string == "T\nfirst\n")
+        #expect(c.textView.selectedRange().location == 8)
+        c.textView.deleteToBeginningOfLine(nil)
+        #expect(c.string == "T\nfirst")
+        #expect(c.textView.selectedRange().location == 7)
+    }
+
+    @Test func optDeleteStopsAtLineStartThenJoins() {
+        let (c, _) = makeEditor("T\nfirst\nab cd")
+        c.caret(c.string.utf16.count)
+        c.textView.deleteWordBackward(nil)
+        #expect(c.string == "T\nfirst\nab ")
+        c.textView.deleteWordBackward(nil)
+        #expect(c.string == "T\nfirst\n")
+        c.textView.deleteWordBackward(nil)
+        #expect(c.string == "T\nfirst")
+        #expect(c.textView.selectedRange().location == 7)
+    }
+
+    @Test func optDeleteMidLineDoesNotCrossLineStart() {
+        let (c, _) = makeEditor("T\nfirst\n  ab")
+        c.caret(c.string.utf16.count - 2)
+        c.textView.deleteWordBackward(nil)
+        #expect(c.string == "T\nfirst\nab")
+        #expect(c.textView.selectedRange().location == 8)
     }
 }

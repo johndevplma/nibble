@@ -32,6 +32,19 @@ import Testing
         let title = "# Title\nbody" as NSString
         #expect(Collapse.headingChildren(title, parent: TextLines.lineRange(in: title, at: 0), blocks: []) == nil)
     }
+    @Test func blankLinesBeforeNextHeadingStayVisible() {
+        let ns = "T\n#### h4\nline 1\n\nline 3\n\n \n#### h4\nanother\n\n" as NSString
+        let first = TextLines.lineRange(in: ns, at: 2)
+        #expect(Collapse.headingChildren(ns, parent: first, blocks: []).map { ns.substring(with: $0) } == "line 1\n\nline 3\n")
+        let second = TextLines.lineRange(in: ns, at: ns.range(of: "#### h4", options: .backwards).location)
+        #expect(Collapse.headingChildren(ns, parent: second, blocks: []).map { ns.substring(with: $0) } == "another\n\n")   // end of document: all hidden
+        let (_, lines) = MarkdownParser.parseDocument(ns)
+        #expect(Collapse.children(of: 1, in: lines) == 2..<5)
+        #expect(Collapse.children(of: 7, in: lines) == 8..<11)   // end of document: all hidden
+        let onlyBlank = "T\n## A\n\n## B" as NSString
+        #expect(Collapse.headingChildren(onlyBlank, parent: TextLines.lineRange(in: onlyBlank, at: 2), blocks: []) == nil)
+        #expect(Collapse.children(of: 1, in: MarkdownParser.parseDocument(onlyBlank).1) == nil)
+    }
     @Test func arrayVersionMatches() {
         let (_, lines) = MarkdownParser.parseDocument(doc as NSString)
         #expect(Collapse.children(of: 1, in: lines) == 2..<12)

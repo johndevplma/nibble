@@ -15,7 +15,7 @@ extension NoteDocument: EditorDocument {}
 /// implements all editor behavior. The main window and the popover each own one.
 @MainActor
 public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcurrency NSTextStorageDelegate {
-    public let scrollView = NSScrollView()
+    public let scrollView = EditorScrollView()
     public let textView: NoteTextView
     let storage = NSTextStorage()
     let layout = JotLayoutManager()
@@ -26,11 +26,48 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
     /// Called when the set of collapsed items changes (user toggle or line shift). nil = view-only collapsing.
     public var onCollapsedChange: (([CollapsedLine]) -> Void)?
 
+    // MARK: Multi-pane hooks (defaults = a plain single editor)
+
+    /// The multi-pane host this editor belongs to (nil = standalone).
+    public weak var columnHandler: EditorColumnHandling?
+
+    /// Pane editors: the text is `"\n" + paneText`; line 0 (the lead-in, normally empty) has no
+    /// height, draws nothing, can't be selected or edited (except by undo/redo and the silent /
+    /// external paths), so the pane's first real line behaves like any body line.
+    public var hidesFirstLine = false {
+        didSet {
+            guard hidesFirstLine != oldValue else { return }
+            layout.hidesFirstLine = hidesFirstLine
+            invalidateAllLayout()
+            redisplayAfterFoldChange()   // also re-sets the selection, which clamps it
+            updateScrollPastEnd()
+        }
+    }
+
+    /// Title editors: a user edit whose replacement contains a line break is refused and handed
+    /// to `columnHandler` (`editor(_:wantsLineBreakIn:replacement:)`).
+    public var isSingleLine = false
+
+    /// When set, this manager is used for all undo registration (shared by several editors) and
+    /// `load` doesn't replace it.
+    public var sharedUndoManager: UndoManager?
+
+    /// Called (synchronously, from the text view's `setFrameSize`) when the text view's height changes.
+    public var onHeightChange: (() -> Void)?
+
+    /// Overrides the top/bottom text inset (14 compact / 34 regular).
+    public var verticalInset: CGFloat? { didSet { if verticalInset != oldValue { updateInsets() } } }
+
     public private(set) var document: EditorDocument?
     private var observerToken: UUID?
-    private var undo = UndoManager()
+    private var ownUndo = UndoManager()
+    /// The manager every undo registration and undo/redo check uses: `sharedUndoManager` when a
+    /// host set one, else this editor's own (replaced by `load`).
+    private var undo: UndoManager { sharedUndoManager ?? ownUndo }
     private var pendingEdited: NSRange?
     private var isAutoFormatting = false
+    /// During `setTextSilently`: the change isn't written to the document.
+    private var isSilentUpdate = false
     private var lastRevealRange = NSRange(location: 0, length: 0)
     private var lastCollapsed: [CollapsedLine] = []
     /// Number of ``` lines after the last restyle; a change (or an edit on such a line) restyles
@@ -132,7 +169,7 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         if theme.maxTextWidth > 0 {
             side = max(side, ((w - theme.maxTextWidth - 2 * pad) / 2).rounded(.down))
         }
-        let inset = NSSize(width: side, height: compact ? 14 : 34)
+        let inset = NSSize(width: side, height: verticalInset ?? (compact ? 14 : 34))
         guard inset != textView.textContainerInset else { return }
         textView.textContainerInset = inset
         if let tc = textView.textContainer, tc.widthTracksTextView {
@@ -156,7 +193,7 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
     public func load(_ doc: EditorDocument?, collapsed: [CollapsedLine] = []) {
         if let t = observerToken { document?.removeObserver(t); observerToken = nil }
         document = doc
-        undo = UndoManager()
+        ownUndo = UndoManager()
         isAutoFormatting = true
         storage.beginEditing()
         storage.setAttributedString(NSAttributedString(string: doc?.text ?? ""))
@@ -182,10 +219,60 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
     }
 
     /// Caret on open: the start, except after a `# Title` line so its hidden marker stays hidden.
+    /// With a lead-in line: the start of line 1.
     func initialCaret() -> Int {
+        if hidesFirstLine { return layout.leadInEnd }
         let ns = storage.string as NSString
         let first = TextLines.lineRange(in: ns, at: 0)
         return MarkdownParser.parse(ns.substring(with: first.range) as NSString).isHeading ? NSMaxRange(first.range) : 0
+    }
+
+    /// Swaps the bound document (and its observer) without reloading: no restyle, and selection,
+    /// folds and scroll stay. If the new document's text differs from the editor's, the
+    /// difference is applied like an external edit.
+    public func rebind(_ doc: EditorDocument?) {
+        if let t = observerToken { document?.removeObserver(t); observerToken = nil }
+        document = doc
+        textView.isEditable = doc != nil
+        guard let doc else { return }
+        observerToken = doc.addObserver(self) { [weak self] text in self?.applyExternal(text) }
+        if doc.text != storage.string { applyExternal(doc.text) }
+    }
+
+    /// Replaces the text by its minimal difference like an external edit (folds and truncation
+    /// outside the change stay, the selection is mapped) but without registering undo and without
+    /// writing to the document. `onCollapsedChange` fires at most once.
+    public func setTextSilently(_ text: String) {
+        replaceMinimally(with: text, silently: true)
+    }
+
+    /// The editor's current text (including the lead-in line, if any).
+    public var text: String { storage.string }
+
+    /// The selection (set: clamped to the text and, with a lead-in, to line 1 onwards).
+    public var selectedRange: NSRange {
+        get { textView.selectedRange() }
+        set {
+            let len = storage.length
+            let loc = min(max(0, newValue.location), len)
+            textView.setSelectedRange(NSRange(location: loc, length: min(max(0, newValue.length), len - loc)))
+        }
+    }
+
+    /// Makes the text view first responder in its window, sets the selection if given (clamped)
+    /// and scrolls it into view.
+    public func focus(selecting range: NSRange? = nil) {
+        textView.window?.makeFirstResponder(textView)
+        if let range { selectedRange = range }
+        textView.scrollRangeToVisible(textView.selectedRange())
+    }
+
+    /// Height that shows the whole text without scrolling: the laid-out text plus the top and
+    /// bottom insets. Lays out everything first, at the current width.
+    public func fittingHeight() -> CGFloat {
+        guard let tc = textView.textContainer else { return 0 }
+        layout.ensureLayout(for: tc)
+        return ceil(layout.usedRect(for: tc).height) + textView.textContainerInset.height * 2
     }
 
     private func applyCollapsed(_ entries: [CollapsedLine]) {
@@ -199,7 +286,7 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
     }
 
     func restyleAll() {
-        styler.styleAll(storage, selection: textView.selectedRange())
+        styler.styleAll(storage, selection: revealSelection)
         styler.normalizeFolds(storage)
         styler.refreshTruncation(storage, selection: textView.selectedRange())
         lastFenceCount = CodeBlocks.fenceCandidates(in: storage.string as NSString).count
@@ -212,7 +299,12 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
 
     // MARK: External text (other editor, disk reload, store edits)
 
-    func applyExternal(_ text: String) {
+    func applyExternal(_ text: String) { replaceMinimally(with: text, silently: false) }
+
+    /// Replaces the text by its minimal difference (common prefix / suffix), keeping folds and
+    /// truncation outside the change and mapping the selection. `silently`: not undo-registered
+    /// and not written back to the document.
+    private func replaceMinimally(with text: String, silently: Bool) {
         let old = storage.string as NSString
         let new = text as NSString
         guard old as String != text else { return }
@@ -234,7 +326,9 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
             return nil
         })
         isAutoFormatting = true
-        apply(EditResult(edits: [edit], selection: sel), actionName: nil, viaTextView: textView.isEditable)
+        isSilentUpdate = silently
+        apply(EditResult(edits: [edit], selection: sel), actionName: nil, viaTextView: !silently && textView.isEditable)
+        isSilentUpdate = false
         isAutoFormatting = false
         truncateBlocksGrownByOtherEditor(longBefore: longBefore)
     }
@@ -276,10 +370,16 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
     }
 
     func handleReturn() -> Bool {
+        // Title editor: Return (list continuation included) is a plain line break request.
+        if isSingleLine, !undo.isUndoing, !undo.isRedoing {
+            // From a key handler (not inside an edit transaction): safe to call the host right away.
+            if let h = columnHandler { h.editor(self, wantsLineBreakIn: textView.selectedRange(), replacement: "\n") }
+            return true
+        }
         let ns = storage.string as NSString
         let sel = textView.selectedRange()
         if let r = returnAfterCollapsedHeading(ns, sel) { apply(r, actionName: nil); textView.scrollRangeToVisible(textView.selectedRange()); return true }
-        guard var r = MarkdownEditing.returnEdit(in: ns, selection: sel) else { return false }
+        guard var r = MarkdownEditing.returnEdit(in: ns, selection: sel, unit: theme.indentUnit) else { return false }
         // Return at the end of a collapsed item: add the new item after its hidden children.
         if r.edits.count == 1, r.edits[0].range.length == 0, r.edits[0].replacement.hasPrefix("\n") {
             let line = TextLines.lineRange(in: ns, at: sel.location)
@@ -318,6 +418,82 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         }
         return EditResult(edits: [TextEdit(range: NSRange(location: end, length: 0), replacement: text)],
                           selection: NSRange(location: end + (text as NSString).length, length: 0))
+    }
+
+    /// Hands a line break refused inside `shouldChangeText` (paste, insertText, drop…) to the host on
+    /// a later main-queue turn: that is inside NSTextView's edit transaction, where the host must
+    /// not touch the editor. (Return calls the host synchronously from `handleReturn` instead.)
+    private func requestLineBreak(in range: NSRange, replacement: String) {
+        guard columnHandler != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, let h = self.columnHandler else { return }
+                h.editor(self, wantsLineBreakIn: range, replacement: replacement)
+            }
+        }
+    }
+
+    // MARK: Column commands
+
+    /// Format ▸ Add Column (⌥⌘\): splits the pane at the caret (host decides).
+    func addColumnCommand() {
+        guard let h = columnHandler else { return }
+        guard h.canAddColumn(self) else { NSSound.beep(); return }
+        h.addColumn(self)
+    }
+
+    func removeColumnCommand() {
+        guard let h = columnHandler else { return }
+        guard h.canRemoveColumn(self) else { NSSound.beep(); return }
+        h.removeColumn(self)
+    }
+
+    @discardableResult
+    func moveToAdjacentColumn(forward: Bool) -> Bool { columnHandler?.moveToAdjacentColumn(self, forward: forward) ?? false }
+
+    // MARK: Moving out of the editor (Up / Down at its first / last visible line)
+
+    /// Up on the first visible line (`up`) / Down on the last: offers the move to the host.
+    /// True = the host handled it.
+    func handleMoveOut(up: Bool) -> Bool {
+        guard let h = columnHandler else { return false }
+        let sel = textView.selectedRange()
+        let caret = up ? sel.location : NSMaxRange(sel)
+        guard up ? isOnFirstVisibleLine(caret) : isOnLastVisibleLine(caret) else { return false }
+        return h.moveOut(of: self, up: up)
+    }
+
+    /// Whether `caret` is on the first visual line (the first line, its first fragment).
+    func isOnFirstVisibleLine(_ caret: Int) -> Bool {
+        let ns = storage.string as NSString
+        let first = layout.leadInEnd
+        guard first < ns.length else { return true }
+        guard TextLines.lineRange(in: ns, at: caret).range.location <= first else { return false }
+        layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: min(ns.length, first + 1)))
+        let g0 = layout.glyphIndexForCharacter(at: first)
+        let g1 = layout.glyphIndexForCharacter(at: min(max(caret, first), ns.length - 1))
+        return layout.lineFragmentRect(forGlyphAt: g0, effectiveRange: nil) == layout.lineFragmentRect(forGlyphAt: g1, effectiveRange: nil)
+    }
+
+    /// Whether `caret` is on the last visual line: its logical line is the last visible one
+    /// (a fold reaching the end of the note hides the rest) and it is that line's last fragment.
+    func isOnLastVisibleLine(_ caret: Int) -> Bool {
+        let ns = storage.string as NSString
+        let line = TextLines.lineRange(in: ns, at: caret)
+        let next = NSMaxRange(line.enclosingRange)
+        if next < ns.length {
+            // Only hidden lines follow: a fold to the end of the note that ends without a line break
+            // (with one, an empty visible line follows it).
+            guard let f = finalFold(truncated: false), f.location <= next, ns.character(at: ns.length - 1) != 0x0A else { return false }
+        } else if line.enclosingRange.length != line.range.length {
+            return false   // ends with a line break: an empty last line follows
+        }
+        guard line.enclosingRange.length > 0 else { return true }   // the empty last line
+        layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: min(ns.length, NSMaxRange(line.range) + 1)))
+        let lastChar = NSMaxRange(line.enclosingRange) - 1
+        let g0 = layout.glyphIndexForCharacter(at: lastChar)
+        let g1 = layout.glyphIndexForCharacter(at: min(caret, lastChar))
+        return layout.lineFragmentRect(forGlyphAt: g0, effectiveRange: nil) == layout.lineFragmentRect(forGlyphAt: g1, effectiveRange: nil)
     }
 
     // MARK: End of document after a fold
@@ -937,7 +1113,8 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
 
     // MARK: Collapsed persistence
 
-    func currentCollapsedLines() -> [CollapsedLine] {
+    /// The collapsed items (line indices are this editor's own, lead-in line included).
+    public func currentCollapsedLines() -> [CollapsedLine] {
         var out: [CollapsedLine] = []
         let ns = storage.string as NSString
         var lineIndex = 0
@@ -1004,6 +1181,16 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
 
     public func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
         guard !isAutoFormatting else { return true }
+        // Undo / redo replay is never intercepted by the pane rules below.
+        if !undo.isUndoing, !undo.isRedoing {
+            // The lead-in line is inert: nothing may touch it (⌫ at the start of line 1 does nothing).
+            if hidesFirstLine, affectedCharRange.location < layout.leadInEnd { return false }
+            // Title editor: line breaks go to the host.
+            if isSingleLine, let r = replacementString, r.rangeOfCharacter(from: .newlines) != nil {
+                requestLineBreak(in: affectedCharRange, replacement: r)
+                return false
+            }
+        }
         if handleSlashCommand(affectedCharRange, replacementString) { return false }
         // Never edit hidden (collapsed) text invisibly: expand and refuse this one edit.
         // Exception: undo/redo of the line break added after a final fold (`moveBelowFinalFold`).
@@ -1085,7 +1272,7 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         }
         // Uncommitted IME text isn't synced or saved; the commit triggers another change.
         guard !textView.hasMarkedText() else { return }
-        document?.setText(storage.string, from: self)
+        if !isSilentUpdate { document?.setText(storage.string, from: self) }
         notifyCollapsedIfChanged()
         updateScrollPastEnd()
         updateCopyButtons()
@@ -1113,7 +1300,7 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
         let fences = CodeBlocks.fenceCandidates(in: ns)
         if fences.count != lastFenceCount || fences.contains(where: { $0 >= start && $0 <= end }) { end = ns.length }
         lastFenceCount = fences.count
-        styler.style(storage, lineRange: NSRange(location: start, length: end - start), selection: textView.selectedRange(), keepTokens: true)
+        styler.style(storage, lineRange: NSRange(location: start, length: end - start), selection: revealSelection, keepTokens: true)
         if end < ns.length { styler.refreshSyntax(storage, after: NSRange(location: start, length: end - start)) }
         styler.endPass()
         let foldsChanged = styler.normalizeFolds(storage)
@@ -1126,6 +1313,15 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
     }
 
     public func textView(_ textView: NSTextView, willChangeSelectionFromCharacterRange old: NSRange, toCharacterRange new: NSRange) -> NSRange {
+        var new = new
+        if hidesFirstLine {
+            // Never into the lead-in line: ⌘A, ⌘↑, a click above the text, Up on line 1 all stop at line 1.
+            let lead = layout.leadInEnd
+            if new.location < lead {
+                let end = NSMaxRange(new)
+                new = NSRange(location: lead, length: max(0, end - lead))
+            }
+        }
         // A selection reaching into a truncated block's hidden lines shows the whole block first.
         expandTruncated(touching: new, caretAtEnd: true)
         guard new.length == 0, let f = foldRange(containing: new.location) else { return new }
@@ -1137,12 +1333,30 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
 
     public func textViewDidChangeSelection(_ notification: Notification) {
         guard !textView.hasMarkedText() else { return }
-        let sel = textView.selectedRange()
-        let newLines = revealLines(for: sel)
-        styler.updateReveal(storage, lines: NSUnionRange(lastRevealRange, newLines), selection: sel)
-        lastRevealRange = newLines
+        updateRevealForSelection()
         updateTypingAttributes()
         updateCopyButtons()
+    }
+
+    /// The selection that reveals Markdown markers. A pane editor (`hidesFirstLine`) reveals only
+    /// while it has focus: several panes show at once and each keeps a caret, so an unfocused
+    /// pane whose caret sits on a `## ` line would otherwise show the raw marker.
+    var revealSelection: NSRange? {
+        if hidesFirstLine, textView.window?.firstResponder !== textView { return nil }
+        return textView.selectedRange()
+    }
+
+    func updateRevealForSelection() {
+        let sel = revealSelection
+        let newLines = sel.map { revealLines(for: $0) } ?? NSRange(location: 0, length: 0)
+        styler.updateReveal(storage, lines: NSUnionRange(lastRevealRange, newLines), selection: sel)
+        lastRevealRange = newLines
+    }
+
+    /// Focus moved into or out of this editor.
+    func focusChanged() {
+        guard hidesFirstLine, !textView.hasMarkedText() else { return }
+        updateRevealForSelection()
     }
 
     func revealLines(for sel: NSRange) -> NSRange {
@@ -1179,5 +1393,15 @@ public final class NoteEditorController: NSObject, NSTextViewDelegate, @preconcu
                 textView.addCursorRect(copyButtonRect(for: t), cursor: .pointingHand)
             }
         }
+    }
+}
+
+/// The editor's scroll view. With `forwardsScrollWheel` the wheel / trackpad scrolls the enclosing
+/// scroll view instead (an editor sized to its content inside an outer scroll view).
+public final class EditorScrollView: NSScrollView {
+    public var forwardsScrollWheel = false
+
+    public override func scrollWheel(with event: NSEvent) {
+        if forwardsScrollWheel, let next = nextResponder { next.scrollWheel(with: event) } else { super.scrollWheel(with: event) }
     }
 }

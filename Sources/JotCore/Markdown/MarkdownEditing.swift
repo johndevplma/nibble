@@ -27,7 +27,7 @@ public enum MarkdownEditing {
     // MARK: Return
 
     /// Return key handling for list items, quotes and code. Returns nil to let the default newline happen.
-    public static func returnEdit(in ns: NSString, selection: NSRange) -> EditResult? {
+    public static func returnEdit(in ns: NSString, selection: NSRange, unit: String = indentUnit) -> EditResult? {
         guard selection.length == 0 else { return nil }
         let caret = selection.location
         let info = TextLines.lineRange(in: ns, at: caret)
@@ -59,7 +59,12 @@ public enum MarkdownEditing {
         }
         guard rel >= parsed.contentStart else { return nil }
         if parsed.isContentEmpty {
-            // Empty item: remove indent and marker, ending the list.
+            // Empty nested item: step out one level, keeping the marker.
+            if parsed.indentLength > 0 {
+                let r = outdent(in: ns, selection: selection, unit: unit)
+                if !r.edits.isEmpty { return r }
+            }
+            // Empty top-level item: remove the marker, ending the list.
             let r = NSRange(location: info.range.location, length: parsed.contentStart)
             return EditResult(edits: [TextEdit(range: r, replacement: "")], selection: NSRange(location: info.range.location, length: 0))
         }
@@ -443,38 +448,38 @@ public enum MarkdownEditing {
 
     // MARK: Checkbox command (⌘L)
 
-    /// ⌘L on the caret line / selected lines (not the title, not code). Plain and blank lines get
-    /// `- [ ] ` after their indent, bullets become checkboxes; numbered items, headings, quotes and
-    /// rules are left alone. When every affected line is already a checkbox they toggle (like a
-    /// click); a mix becomes all checkboxes. `checked` = marker starts (after the edit) that were
-    /// just checked, for the check animation. Nil when no line qualifies.
+    /// ⌘L on the caret line / selected lines (not the title, not code) cycles
+    /// plain → bullet → checkbox → checked → bullet. Plain and blank lines get `- ` after their
+    /// indent; numbered items, headings, quotes and rules are left alone. A selection in mixed
+    /// states moves every line to the step after the least advanced one. `checked` = marker
+    /// starts (after the edit) that were just checked, for the check animation. Nil when no line qualifies.
     public static func checkboxCommand(in ns: NSString, selection: NSRange) -> (result: EditResult, checked: [Int])? {
         let blocks = CodeBlocks.find(in: ns)
         let lines = selectedLines(in: ns, selection: selection).filter {
             $0.range.location > 0 && CodeBlocks.role(ofLineAt: $0.range.location, in: blocks) == nil
         }
-        let items: [(LineInfo, ParsedLine)] = lines.compactMap { l in
+        // 0 plain, 1 bullet, 2 checkbox, 3 checked.
+        let items: [(line: LineInfo, parsed: ParsedLine, state: Int)] = lines.compactMap { l in
             let p = MarkdownParser.parse(ns.substring(with: l.range) as NSString)
             if p.isHeading || p.isQuote || p.isRule { return nil }
-            if let m = p.marker, case .numbered = m.kind { return nil }
-            return (l, p)
+            guard let m = p.marker else { return (l, p, 0) }
+            switch m.kind {
+            case .numbered: return nil
+            case .bullet: return (l, p, 1)
+            case .checkbox(let c): return (l, p, c ? 3 : 2)
+            }
         }
-        guard !items.isEmpty else { return nil }
+        guard let lowest = items.map(\.state).min() else { return nil }
+        let allSame = items.allSatisfy { $0.state == lowest }
+        let target = allSame && lowest == 3 ? 1 : lowest + 1
+        let marker = ["", "- ", "- [ ] ", "- [x] "][target]
         var edits: [TextEdit] = []
         var checkedStarts: [Int] = []
-        let allBoxes = items.allSatisfy { $0.1.marker?.kind.isCheckbox == true }
-        for (l, p) in items {
-            if allBoxes {
-                guard let m = p.marker, case .checkbox(let c) = m.kind else { continue }
-                let r = NSRange(location: l.range.location + m.range.location, length: m.range.length)
-                edits.append(TextEdit(range: r, replacement: c ? "- [ ] " : "- [x] "))
-                if !c { checkedStarts.append(r.location) }
-            } else if let m = p.marker {
-                guard m.kind == .bullet else { continue }
-                edits.append(TextEdit(range: NSRange(location: l.range.location + m.range.location, length: m.range.length), replacement: "- [ ] "))
-            } else {
-                edits.append(TextEdit(range: NSRange(location: l.range.location + p.indentLength, length: 0), replacement: "- [ ] "))
-            }
+        for (l, p, state) in items where state != target {
+            let r = p.marker.map { NSRange(location: l.range.location + $0.range.location, length: $0.range.length) }
+                ?? NSRange(location: l.range.location + p.indentLength, length: 0)
+            edits.append(TextEdit(range: r, replacement: marker))
+            if target == 3 { checkedStarts.append(r.location) }
         }
         guard !edits.isEmpty else { return nil }
         let checked = checkedStarts.map { mapPosition($0, through: edits) }

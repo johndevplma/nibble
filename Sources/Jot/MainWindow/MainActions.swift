@@ -14,7 +14,7 @@ func isPath(_ path: String, inside root: String) -> Bool {
     path == root || path.hasPrefix(root + "/")
 }
 
-/// Main-window file actions. Menu commands, toolbar, sidebar and note list all go through here.
+/// File actions of one main window. Menu commands, toolbar, sidebar and note list all go through here.
 @MainActor @Observable
 final class MainActions {
     var error: String?
@@ -22,7 +22,7 @@ final class MainActions {
     var trashVersion = 0
     /// Path of the folder (sidebar) or note (list) being renamed in place.
     var renamingPath: String?
-    /// Workspace waiting for the "Remove from Jot" confirmation.
+    /// Workspace waiting for the "Remove from Nibble" confirmation.
     var workspaceToRemove: Workspace?
     /// "Empty Trash…" asked; waiting for the confirmation.
     var confirmEmptyTrash = false
@@ -36,13 +36,13 @@ final class MainActions {
     // MARK: Scope
 
     /// The folder new items go into: the selected folder, else the workspace's top level.
-    func targetFolder(_ model: AppModel) -> URL? {
-        guard let ws = model.store.currentWorkspace else { return nil }
+    func targetFolder(_ model: WindowModel) -> URL? {
+        guard let ws = model.currentWorkspace else { return nil }
         if !model.showingTrash, case .folder(let u) = model.listScope, isPath(u.path, inside: ws.url.path) { return u }
         return ws.url
     }
 
-    func isSelected(_ model: AppModel, _ item: SidebarItem) -> Bool {
+    func isSelected(_ model: WindowModel, _ item: SidebarItem) -> Bool {
         switch item {
         case .trash: return model.showingTrash
         case .allNotes: return !model.showingTrash && model.listScope == .allNotes
@@ -53,7 +53,7 @@ final class MainActions {
         }
     }
 
-    func select(_ model: AppModel, _ item: SidebarItem) {
+    func select(_ model: WindowModel, _ item: SidebarItem) {
         switch item {
         case .trash: model.showingTrash = true
         case .allNotes: model.showingTrash = false; model.listScope = .allNotes
@@ -62,7 +62,7 @@ final class MainActions {
     }
 
     /// After a folder moved or was renamed: keep the sidebar selection on it.
-    private func relocateScope(_ model: AppModel, from old: URL, to new: URL) {
+    private func relocateScope(_ model: WindowModel, from old: URL, to new: URL) {
         if case .folder(let u) = model.listScope, isPath(u.path, inside: old.path) {
             model.listScope = .folder(URL(fileURLWithPath: new.path + u.path.dropFirst(old.path.count)))
         }
@@ -71,7 +71,7 @@ final class MainActions {
 
     // MARK: Create
 
-    func newNote(_ model: AppModel, in folder: URL? = nil) {
+    func newNote(_ model: WindowModel, in folder: URL? = nil) {
         guard let f = folder ?? targetFolder(model) else { return }
         model.searchText = ""
         model.showingTrash = false
@@ -79,7 +79,7 @@ final class MainActions {
     }
 
     /// Creates "New Folder" in the target folder, selects it and starts renaming it in place.
-    func newFolder(_ model: AppModel, in parent: URL? = nil) {
+    func newFolder(_ model: WindowModel, in parent: URL? = nil) {
         guard let p = parent ?? targetFolder(model) else { return }
         model.focusMode = false
         run {
@@ -93,7 +93,7 @@ final class MainActions {
 
     // MARK: Rename (in place)
 
-    func commitFolderRename(_ model: AppModel, _ url: URL, to name: String) {
+    func commitFolderRename(_ model: WindowModel, _ url: URL, to name: String) {
         renamingPath = nil
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !n.isEmpty, n != url.lastPathComponent else { return }
@@ -104,7 +104,7 @@ final class MainActions {
     }
 
     /// Renaming a note rewrites its first line; the file name follows (flush renames now).
-    func commitNoteRename(_ model: AppModel, _ url: URL, to name: String) {
+    func commitNoteRename(_ model: WindowModel, _ url: URL, to name: String) {
         renamingPath = nil
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !n.isEmpty else { return }
@@ -113,38 +113,36 @@ final class MainActions {
         if text != doc.text {
             doc.setText(text, from: nil)
         }
-        if model.selectedDocument === doc { model.store.flush(doc) } else { model.store.closeDocument(doc) }
+        if model.app.isOpenAnywhere(doc) { model.store.flush(doc) } else { model.store.closeDocument(doc) }
     }
 
     func cancelRename() { renamingPath = nil }
 
     // MARK: Move / trash
 
-    func move(_ model: AppModel, _ url: URL, to folder: URL) {
+    func move(_ model: WindowModel, _ url: URL, to folder: URL) {
         run {
             let new = try model.store.move(url, toFolder: folder)
             relocateScope(model, from: url, to: new)
         }
     }
 
-    func trash(_ model: AppModel, _ url: URL) {
+    func trash(_ model: WindowModel, _ url: URL) {
         run {
             try model.store.trash(url)
-            if let d = model.selectedDocument, d.url.path.contains("/.trash/") || isPath(d.url.path, inside: url.path) {
-                model.selectedDocument = nil
-            }
+            model.app.closeTrashedNotes(inside: url)
             if case .folder(let u) = model.listScope, isPath(u.path, inside: url.path) { model.listScope = .allNotes }
             trashVersion += 1
         }
     }
 
-    func restore(_ model: AppModel, _ item: TrashItem) {
-        guard let ws = model.store.currentWorkspace else { return }
+    func restore(_ model: WindowModel, _ item: TrashItem) {
+        guard let ws = model.currentWorkspace else { return }
         run { try model.store.restore(item, workspaceID: ws.id); trashVersion += 1 }
     }
 
-    func emptyTrash(_ model: AppModel) {
-        guard let ws = model.store.currentWorkspace else { return }
+    func emptyTrash(_ model: WindowModel) {
+        guard let ws = model.currentWorkspace else { return }
         run { try model.store.emptyTrash(workspaceID: ws.id); trashVersion += 1 }
     }
 
@@ -154,30 +152,27 @@ final class MainActions {
 
     // MARK: Workspaces
 
-    func addWorkspace(_ model: AppModel) {
+    func addWorkspace(_ model: WindowModel) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = true
         panel.prompt = "Choose"
-        panel.message = "Choose a folder for your notes. Jot saves each note there as a Markdown file."
+        panel.message = "Choose a folder for your notes. Nibble saves each note there as a Markdown file."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let ws = model.store.addWorkspace(url: url)
-        model.store.currentWorkspaceID = ws.id
+        model.selectWorkspace(ws.id)   // added from this window's switcher: this window shows it
     }
 
-    func removeWorkspace(_ model: AppModel, _ ws: Workspace) {
-        if let d = model.selectedDocument, isPath(d.url.path, inside: ws.url.path) {
-            model.store.flush(d)
-            model.selectedDocument = nil
-        }
-        model.store.removeWorkspace(id: ws.id)
+    /// Every surface showing it falls back to another workspace; the others are unaffected.
+    func removeWorkspace(_ model: WindowModel, _ ws: Workspace) {
+        model.app.removeWorkspace(ws)
     }
 
     /// Workspace switch: don't keep editing a note from another workspace; reset the list scope.
-    func workspaceChanged(_ model: AppModel) {
-        let id = model.store.currentWorkspaceID
+    func workspaceChanged(_ model: WindowModel) {
+        let id = model.currentWorkspaceID
         if let d = model.selectedDocument, d.workspaceID != id {
             model.store.flush(d)
             model.selectedDocument = nil
@@ -190,8 +185,8 @@ final class MainActions {
     }
 
     /// The tree changed (watcher, our own actions): drop a scope whose folder is gone.
-    func treesChanged(_ model: AppModel) {
-        guard case .folder(let u) = model.listScope, let ws = model.store.currentWorkspace else { return }
+    func treesChanged(_ model: WindowModel) {
+        guard case .folder(let u) = model.listScope, let ws = model.currentWorkspace else { return }
         if u.path == ws.url.path { return }
         if !Self.folderExists(u.path, in: model.store.trees[ws.id] ?? []) { model.listScope = .allNotes }
     }
@@ -206,7 +201,7 @@ final class MainActions {
 
     // MARK: Focus mode
 
-    func toggleFocusMode(_ model: AppModel) {
+    func toggleFocusMode(_ model: WindowModel) {
         guard model.focusMode || !model.store.workspaces.isEmpty else { return }
         model.focusMode.toggle()
     }

@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Builds Jot.app: SwiftPM compiles the code, actool compiles the asset catalog (named
+# Builds Nibble.app: SwiftPM compiles the code, actool compiles the asset catalog (named
 # colors, menu-bar glyph) and the Icon Composer app icon, then the bundle is ad-hoc signed.
 # Needs Xcode (actool); `xcode-select -p` must point at Xcode.app.
 set -e
@@ -8,12 +8,13 @@ CONFIG=${CONFIG:-debug}
 swift build -c $CONFIG --product Jot
 BIN=$(swift build -c $CONFIG --show-bin-path)/Jot
 OUTDIR=$PWD/${OUT:-build}   # absolute: actool resolves relative paths elsewhere
-APP=$OUTDIR/Jot.app
+APP=$OUTDIR/Nibble.app
 rm -rf "$APP"
 mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
-cp $BIN $APP/Contents/MacOS/Jot
+cp $BIN $APP/Contents/MacOS/Nibble
 cp Resources/Info.plist $APP/Contents/Info.plist
-# BUNDLE_ID gives test builds their own identity (so automation never targets an installed Jot).
+cp -R Resources/Fonts $APP/Contents/Resources/Fonts   # bundled editor font + its license (OFL)
+# BUNDLE_ID gives test builds their own identity (so automation never targets an installed Nibble).
 [[ -n $BUNDLE_ID ]] && /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" $APP/Contents/Info.plist
 PARTIAL=$OUTDIR/actool-partial.plist
 xcrun actool $PWD/Resources/AppIcon.icon $PWD/Resources/Assets.xcassets \

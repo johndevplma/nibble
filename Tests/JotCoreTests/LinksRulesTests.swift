@@ -174,32 +174,36 @@ private func sub(_ s: String, _ r: NSRange?) -> String? { r.map { (s as NSString
         guard let (r, c) = MarkdownEditing.checkboxCommand(in: t as NSString, selection: sel) else { return nil }
         return (r.apply(to: t), r.selection, c)
     }
-    @Test func plainAndBlank() {
+    @Test func plainAndBlankBecomeBullets() {
         let a = run("T\nmilk", NSRange(location: 6, length: 0))!
-        #expect(a.0 == "T\n- [ ] milk"); #expect(a.1.location == 12)
+        #expect(a.0 == "T\n- milk"); #expect(a.1.location == 8)
         let b = run("T\n", NSRange(location: 2, length: 0))!
-        #expect(b.0 == "T\n- [ ] "); #expect(b.1.location == 8)
-        #expect(run("T\n  x", NSRange(location: 5, length: 0))!.0 == "T\n  - [ ] x")
+        #expect(b.0 == "T\n- "); #expect(b.1.location == 4)
+        #expect(run("T\n  x", NSRange(location: 5, length: 0))!.0 == "T\n  - x")
     }
     @Test func bulletBecomesCheckbox() {
         let r = run("T\n- a", NSRange(location: 4, length: 0))!
         #expect(r.0 == "T\n- [ ] a"); #expect(r.1.location == 8)
     }
-    @Test func checkboxToggles() {
+    @Test func checkboxChecksThenBackToBullet() {
         let r = run("T\n- [ ] a", NSRange(location: 8, length: 0))!
         #expect(r.0 == "T\n- [x] a"); #expect(r.2 == [2])
-        #expect(run("T\n- [x] a", NSRange(location: 8, length: 0))!.0 == "T\n- [ ] a")
+        let b = run("T\n- [x] a", NSRange(location: 8, length: 0))!
+        #expect(b.0 == "T\n- a"); #expect(b.1.location == 4)
     }
-    @Test func mixedMakesAllCheckboxes() {
+    @Test func mixedAdvancesFromLeastAdvanced() {
         let t = "T\n- [x] a\nb\n- c"
         let r = run(t, NSRange(location: 2, length: (t as NSString).length - 2))!
-        #expect(r.0 == "T\n- [x] a\n- [ ] b\n- [ ] c"); #expect(r.2.isEmpty)
+        #expect(r.0 == "T\n- a\n- b\n- c"); #expect(r.2.isEmpty)
+        let u = "T\n- [x] a\n- [ ] b"
+        let q = run(u, NSRange(location: 2, length: (u as NSString).length - 2))!
+        #expect(q.0 == "T\n- [x] a\n- [x] b"); #expect(q.2 == [10])
     }
     @Test func skipsTitleCodeNumbered() {
         #expect(run("T", NSRange(location: 0, length: 0)) == nil)
         #expect(run("T\n1. a", NSRange(location: 4, length: 0)) == nil)
         #expect(run("T\n```\nx", NSRange(location: 7, length: 0)) == nil)
         let t = "T\n1. a\nb"
-        #expect(run(t, NSRange(location: 0, length: 8))!.0 == "T\n1. a\n- [ ] b")
+        #expect(run(t, NSRange(location: 0, length: 8))!.0 == "T\n1. a\n- b")
     }
 }

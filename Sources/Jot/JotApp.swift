@@ -12,73 +12,82 @@ struct JotApp: App {
         }
         .commands {
             CommandGroup(replacing: .newItem) {
-                MainWindowFileCommands(model: delegate.model, showMainWindow: delegate.showMainWindow)
+                MainWindowFileCommands(model: delegate.model)
             }
             CommandGroup(after: .sidebar) {
-                FocusModeCommand(model: delegate.model, showMainWindow: delegate.showMainWindow)
+                FocusModeCommand(model: delegate.model)
                 Menu("Sort Notes By") { NoteSortMenuItems(settings: delegate.model.settings) }
             }
-            // Edit: ⌘V pastes with formatting (rich text → Markdown); ⇧⌘V pastes values only.
+            // Edit: ⌘V pastes with formatting (rich text → Markdown); “Paste as Plain Text” pastes values only.
             // (The system "Paste and Match Style" ⌥⇧⌘V stays as an alias of the plain paste.)
             CommandGroup(after: .pasteboard) {
-                Button("Paste as Plain Text") { NSApp.sendAction(#selector(NSTextView.pasteAsPlainText(_:)), to: nil, from: nil) }
-                    .keyboardShortcut("v", modifiers: [.command, .shift])
+                CommandButton(.pastePlain, delegate.model.settings, sends: #selector(NSTextView.pasteAsPlainText(_:)))
             }
             // No underline / rich-text font menu: only the three inline styles.
             CommandGroup(replacing: .textFormatting) {
-                Button("Bold") { NSApp.sendAction(#selector(NoteTextViewActions.toggleBoldface(_:)), to: nil, from: nil) }
-                    .keyboardShortcut("b")
-                Button("Italic") { NSApp.sendAction(#selector(NoteTextViewActions.toggleItalics(_:)), to: nil, from: nil) }
-                    .keyboardShortcut("i")
-                Button("Strikethrough") { NSApp.sendAction(#selector(NoteTextViewActions.toggleStrikethrough(_:)), to: nil, from: nil) }
-                    .keyboardShortcut("x", modifiers: [.command, .shift])
-                Button("Link") { NSApp.sendAction(#selector(NoteTextViewActions.insertLink(_:)), to: nil, from: nil) }
-                    .keyboardShortcut("k")
-                Button("Checkbox") { NSApp.sendAction(#selector(NoteTextViewActions.toggleCheckboxLine(_:)), to: nil, from: nil) }
-                    .keyboardShortcut("l")
+                CommandButton(.bold, delegate.model.settings, sends: #selector(NoteTextViewActions.toggleBoldface(_:)))
+                CommandButton(.italic, delegate.model.settings, sends: #selector(NoteTextViewActions.toggleItalics(_:)))
+                CommandButton(.strikethrough, delegate.model.settings, sends: #selector(NoteTextViewActions.toggleStrikethrough(_:)))
+                CommandButton(.link, delegate.model.settings, sends: #selector(NoteTextViewActions.insertLink(_:)))
+                CommandButton(.checkbox, delegate.model.settings, sends: #selector(NoteTextViewActions.toggleCheckboxLine(_:)))
                 Divider()
-                Button("Code Block") { NSApp.sendAction(#selector(NoteTextViewActions.insertCodeBlock(_:)), to: nil, from: nil) }
-                    .keyboardShortcut("c", modifiers: [.command, .option])
-                Button("Quote") { NSApp.sendAction(#selector(NoteTextViewActions.toggleQuote(_:)), to: nil, from: nil) }
-                    .keyboardShortcut("'", modifiers: [.command])
-                Button("Copy Block") { NSApp.sendAction(#selector(NoteTextViewActions.copyBlock(_:)), to: nil, from: nil) }
-                    .keyboardShortcut("c", modifiers: [.command, .option, .shift])
+                CommandButton(.codeBlock, delegate.model.settings, sends: #selector(NoteTextViewActions.insertCodeBlock(_:)))
+                CommandButton(.quote, delegate.model.settings, sends: #selector(NoteTextViewActions.toggleQuote(_:)))
+                CommandButton(.copyBlock, delegate.model.settings, sends: #selector(NoteTextViewActions.copyBlock(_:)))
+                Divider()
+                ColumnCommands(app: delegate.model)
             }
         }
     }
 }
 
-/// File menu: New Note, New Folder, Open Main Window. (Views, so they observe the model.)
+/// File menu: New Note, New Folder (in the active main window, opening one if needed),
+/// New Window, Open Main Window. (Views, so they observe the model.)
 struct MainWindowFileCommands: View {
     let model: AppModel
-    let showMainWindow: () -> Void
 
     var body: some View {
-        let noWorkspace = model.store.currentWorkspace == nil
-        Button("New Note") { showMainWindow(); model.mainActions.newNote(model) }
-            .keyboardShortcut("n", modifiers: [.command])
+        let noWorkspace = model.store.workspaces.isEmpty
+        CommandButton(.newNote, model.settings) { model.withActiveWindow { $0.mainActions.newNote($0) } }
             .disabled(noWorkspace)
-        Button("New Folder") { showMainWindow(); model.mainActions.newFolder(model) }
-            .keyboardShortcut("n", modifiers: [.command, .shift])
+        CommandButton(.newFolder, model.settings) { model.withActiveWindow { $0.mainActions.newFolder($0) } }
             .disabled(noWorkspace)
         Divider()
-        Button("Open Main Window", action: showMainWindow)
-            .keyboardShortcut("0", modifiers: [.command])
+        CommandButton(.newWindow, model.settings) { model.newWindow() }
+        CommandButton(.openMainWindow, model.settings) { model.showMainWindow() }
     }
 }
 
-/// View menu: Enter/Exit Focus Mode (⌃⌘F).
+/// View menu: Enter/Exit Focus Mode in the active main window.
 struct FocusModeCommand: View {
     let model: AppModel
-    let showMainWindow: () -> Void
 
     var body: some View {
-        Button(model.focusMode ? "Exit Focus Mode" : "Enter Focus Mode") {
-            showMainWindow()
-            model.mainActions.toggleFocusMode(model)
+        let window = model.activeWindow
+        CommandButton(.focusMode, model.settings, title: window?.focusMode == true ? "Exit Focus Mode" : "Enter Focus Mode") {
+            model.withActiveWindow { $0.mainActions.toggleFocusMode($0) }
         }
-        .keyboardShortcut("f", modifiers: [.command, .control])
-        .disabled(model.store.workspaces.isEmpty)
+        .disabled(window == nil || model.store.workspaces.isEmpty)
+    }
+}
+
+/// Format menu: Add Column (split at the caret), Remove Column, and moving between columns.
+/// Sent to the first responder (the focused pane's text view); enabled from the focused host's
+/// pane count.
+struct ColumnCommands: View {
+    let app: AppModel
+
+    var body: some View {
+        let state = app.focusedColumns
+        let n = state.focusedPaneCount
+        CommandButton(.addColumn, app.settings) { if !NSApp.sendAction(#selector(NoteTextViewActions.addColumn(_:)), to: nil, from: nil) { state.perform(.add) } }
+            .disabled(n == 0 || n >= NoteColumns.maxPanes)
+        CommandButton(.removeColumn, app.settings) { if !NSApp.sendAction(#selector(NoteTextViewActions.removeColumn(_:)), to: nil, from: nil) { state.perform(.remove) } }
+            .disabled(n < 2)
+        CommandButton(.nextColumn, app.settings) { if !NSApp.sendAction(#selector(NoteTextViewActions.selectNextColumn(_:)), to: nil, from: nil) { state.perform(.next) } }
+            .disabled(n < 2)
+        CommandButton(.previousColumn, app.settings) { if !NSApp.sendAction(#selector(NoteTextViewActions.selectPreviousColumn(_:)), to: nil, from: nil) { state.perform(.previous) } }
+            .disabled(n < 2)
     }
 }
 
@@ -92,4 +101,8 @@ struct FocusModeCommand: View {
     func copyBlock(_ sender: Any?)
     func insertLink(_ sender: Any?)
     func toggleCheckboxLine(_ sender: Any?)
+    func addColumn(_ sender: Any?)
+    func removeColumn(_ sender: Any?)
+    func selectNextColumn(_ sender: Any?)
+    func selectPreviousColumn(_ sender: Any?)
 }

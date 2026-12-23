@@ -5,13 +5,14 @@ import json, os
 
 # name: (light, dark, light high-contrast, dark high-contrast)
 COLORS = {
-    # Paper surfaces: near-neutral paper in light mode, soft graphite in dark mode.
-    "Paper":        ("#FAFAF9", "#1F1E1C", "#FFFFFF", "#141413"),
-    "PaperList":    ("#F3F3F1", "#242321", "#F3F3F1", "#1A1918"),
-    "Ink":          ("#2B2824", "#E8E4DD", "#000000", "#FFFFFF"),
-    "InkSecondary": ("#6B6A66", "#9C968C", "#4E4943", "#C9C3B9"),
+    # Paper surfaces: near-neutral paper in light mode, neutral #191919 in dark mode.
+    "Paper":        ("#FAFAF9", "#191919", "#FFFFFF", "#111111"),
+    "PaperList":    ("#F3F3F1", "#1E1E1E", "#F3F3F1", "#161616"),
+    # Neutral text: near-black / near-white; secondary (checked items, numbers) neutral grey.
+    "Ink":          ("#111111", "#F2F2F2", "#000000", "#FFFFFF"),
+    "InkSecondary": ("#6E6E6E", "#9A9A9A", "#4A4A4A", "#C8C8C8"),
     # Marks drawn on an accent fill (check marks, prominent button labels).
-    "OnAccent":     ("#FFFFFF", "#1A1917", "#FFFFFF", "#000000"),
+    "OnAccent":     ("#FFFFFF", "#191919", "#FFFFFF", "#000000"),
     # Workspace accents (WorkspaceAccent.assetName). Each clears 4.3:1 on Paper in both modes.
     "AccentEmber":    ("#C4521A", "#F08C52", "#A3410F", "#FFA673"),
     "AccentBlue":     ("#2C5DB0", "#86AAF2", "#1F4A94", "#A6C2FF"),

@@ -2,7 +2,7 @@ import AppKit
 import Observation
 import ServiceManagement
 
-/// Settings → Open at Login. The state lives with macOS (SMAppService), not in Jot's defaults,
+/// Settings → Open at Login. The state lives with macOS (SMAppService), not in Nibble's defaults,
 /// so it always matches System Settings → General → Login Items.
 @MainActor @Observable
 final class LoginItem {
@@ -31,7 +31,7 @@ final class LoginItem {
 
     func openSystemSettings() { SMAppService.openSystemSettingsLoginItems() }
 
-    /// True when macOS launched Jot as a login item (then it starts in the menu bar only).
+    /// True when macOS launched Nibble as a login item (then it starts in the menu bar only).
     static var launchedAtLogin: Bool {
         guard let event = NSAppleEventManager.shared().currentAppleEvent,
               event.eventID == kAEOpenApplication else { return false }

@@ -7,11 +7,16 @@ public enum Collapse {
     /// column 0, so a scan from an item above it always stops there).
     /// A heading (not line 0) has as children every following line up to the next heading of the
     /// same or a higher level (or the end): sections nest, so collapsing an H1 hides its H2s too.
-    /// Headings inside code blocks are no boundary.
+    /// Blank lines right before that next heading are not children: they keep the gap between
+    /// sections when one is collapsed. Headings inside code blocks are no boundary.
     public static func children(of index: Int, in lines: [ParsedLine]) -> Range<Int>? {
         if isHeading(index, in: lines), let level = lines[index].heading?.level {
             var j = index + 1
             while j < lines.count, !(lines[j].heading.map { $0.level <= level } ?? false) || lines[j].isCode { j += 1 }
+            // Blank lines separating the section from the next heading stay visible.
+            if j < lines.count {
+                while j > index + 1, lines[j - 1].isBlank, !lines[j - 1].isCode { j -= 1 }
+            }
             return j > index + 1 ? (index + 1)..<j : nil
         }
         guard index < lines.count, lines[index].isListItem, !lines[index].isCode else { return nil }
@@ -33,7 +38,8 @@ public enum Collapse {
     }
 
     /// Character range of a heading's children (see `children(of:in:)`), from the line after
-    /// `parent` to the start of the next same-or-higher heading or the end of the document. Fast:
+    /// `parent` to the start of the next same-or-higher heading (less the blank lines before it) or
+    /// the end of the document. Fast:
     /// only lines starting with `#` are looked at. Nil for line 0, code lines and empty sections.
     public static func headingChildren(_ ns: NSString, parent: LineInfo, blocks: [CodeBlock]) -> NSRange? {
         guard parent.range.location > 0, CodeBlocks.role(ofLineAt: parent.range.location, in: blocks) == nil,
@@ -49,7 +55,15 @@ public enum Collapse {
             let line = TextLines.lineRange(in: ns, at: ls)
             if let h = MarkdownParser.parseHeading(ns.substring(with: line.range) as NSString), h.level <= level,
                CodeBlocks.role(ofLineAt: ls, in: blocks) == nil {
-                end = ls; break
+                end = ls
+                // Leave the blank lines before the next heading visible (see `children(of:in:)`).
+                while end > start {
+                    let prev = TextLines.lineRange(in: ns, at: end - 1)
+                    guard prev.range.location >= start,
+                          ns.substring(with: prev.range).trimmingCharacters(in: .whitespaces).isEmpty else { break }
+                    end = prev.range.location
+                }
+                break
             }
             from = ls
         }

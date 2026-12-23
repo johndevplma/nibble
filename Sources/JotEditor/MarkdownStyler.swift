@@ -352,7 +352,9 @@ public final class MarkdownStyler {
                     if styled.needsOblique { storage.addAttribute(.obliqueness, value: 0.2, range: r) }
                 }
             case .strikethrough:
-                storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: content)
+                // Struck text reads as done, so it takes the same muted ink as a checked item.
+                storage.addAttributes([.strikethroughStyle: NSUnderlineStyle.single.rawValue,
+                                       .foregroundColor: colors.secondaryInk], range: content)
             case .code:
                 storage.addAttribute(.font, value: theme.inlineCodeFont(for: baseFont), range: content)
                 storage.removeAttribute(.obliqueness, range: content)

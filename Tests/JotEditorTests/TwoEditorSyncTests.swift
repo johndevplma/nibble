@@ -91,7 +91,11 @@ import Testing
         let (pop, _) = makeEditor("", doc: doc)
         pop.caret(8); pop.type(" List")
         store.flush(doc)
-        #expect(doc.url.lastPathComponent == "Shopping List.md")
+        // An old-format note adopts the `<timestamp>-<id> <title>` name when its title changes.
+        let base = doc.url.deletingPathExtension().lastPathComponent
+        #expect(doc.url.pathExtension == "md")
+        #expect(NoteFileName.parse(base) == NoteFileName.Parts(prefix: NoteFileName.parse(base).prefix, title: "Shopping List"))
+        #expect(NoteFileName.isPrefixed(base))
         #expect(main.string.hasPrefix("Shopping List\n"))
         #expect(!FileManager.default.fileExists(atPath: noteURL.path))
     }

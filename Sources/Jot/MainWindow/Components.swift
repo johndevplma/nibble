@@ -2,9 +2,12 @@ import AppKit
 import JotCore
 import SwiftUI
 
-extension Color {
+@MainActor extension Color {
     static var paper: Color { Color(nsColor: Brand.paper) }
     static var paperList: Color { Color(nsColor: Brand.paperList) }
+}
+
+extension Color {
     static var ink: Color { Color(nsColor: Brand.ink) }
     static var inkSecondary: Color { Color(nsColor: Brand.inkSecondary) }
     static var onAccent: Color { Color(nsColor: Brand.onAccent) }
@@ -110,11 +113,11 @@ struct AccentButton: View {
 /// "Move to…" submenu: the workspace top level and every folder (except the item itself and its subtree).
 struct MoveToMenu: View {
     let item: URL
-    let model: AppModel
+    let model: WindowModel
 
     var body: some View {
         Menu("Move to") {
-            if let ws = model.store.currentWorkspace {
+            if let ws = model.currentWorkspace {
                 let current = item.deletingLastPathComponent().path
                 ForEach(destinations(ws), id: \.url) { d in
                     Button {
@@ -142,19 +145,18 @@ struct MoveToMenu: View {
     }
 }
 
-/// Escape leaves focus mode (unless the editor is composing text or a sheet/popup is up).
-/// Installed once; the main window is recognised by its identifier.
+/// Escape leaves focus mode in the main window it was pressed in (unless the editor is composing
+/// text or a sheet/popup is up). Installed once for all main windows.
 @MainActor
 enum FocusModeEscape {
-    static let windowID = NSUserInterfaceItemIdentifier("JotMainWindow")
     private static var token: Any?
 
-    static func install(_ model: AppModel) {
+    static func install(_ app: AppModel) {
         guard token == nil else { return }
-        token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak model] e in
-            guard let model, model.focusMode, e.keyCode == 53 else { return e }
+        token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak app] e in
+            guard let app, e.keyCode == 53, let model = app.windowModel(for: e.window), model.focusMode else { return e }
             let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
-            guard mods.isEmpty, let w = e.window, w.identifier == windowID,
+            guard mods.isEmpty, let w = e.window,
                   w.attachedSheet == nil, (w.childWindows ?? []).isEmpty else { return e }
             if let tv = w.firstResponder as? NSTextView, tv.hasMarkedText() { return e }
             model.focusMode = false
@@ -163,20 +165,19 @@ enum FocusModeEscape {
     }
 }
 
-/// Focus mode collapses the sidebar and note list of the main window's split view.
+/// Focus mode collapses the sidebar of a main window's split view (one per window).
 @MainActor
-enum FocusModeColumns {
+final class FocusModeColumns {
     /// Items that were already collapsed before focus mode (left that way on exit).
-    private static var collapsedBefore: Set<Int> = []
+    private var collapsedBefore: Set<Int> = []
 
     /// Watches for a column coming back while in focus mode (e.g. the system sidebar button).
-    private static var expandObserver: NSObjectProtocol?
+    private var expandObserver: NSObjectProtocol?
 
     /// `onColumnShown` runs once if the user brings a column back while focus mode is on.
-    static func apply(_ focus: Bool, onColumnShown: @escaping @MainActor () -> Void = {}) {
+    func apply(_ focus: Bool, in window: NSWindow?, onColumnShown: @escaping @MainActor () -> Void = {}) {
         if let o = expandObserver { NotificationCenter.default.removeObserver(o); expandObserver = nil }
-        guard let w = NSApp.windows.first(where: { $0.identifier == FocusModeEscape.windowID }),
-              let root = w.contentView, let svc = splitController(in: root) else { return }
+        guard let w = window, let root = w.contentView, let svc = Self.splitController(in: root) else { return }
         let items = Array(svc.splitViewItems.dropLast())   // all but the detail column
         if focus {
             collapsedBefore = Set(items.indices.filter { items[$0].isCollapsed })
@@ -189,16 +190,17 @@ enum FocusModeColumns {
             for (i, item) in items.enumerated() {
                 item.animator().isCollapsed = focus ? true : collapsedBefore.contains(i)
             }
-        } completionHandler: {
+        } completionHandler: { [weak self] in
             if focus {
                 MainActor.assumeIsolated {
+                    guard let self else { return }
                     // Only touched on the main queue (observer queue: .main).
                     nonisolated(unsafe) let items = items
-                    expandObserver = NotificationCenter.default.addObserver(
-                        forName: NSSplitView.didResizeSubviewsNotification, object: svc.splitView, queue: .main) { _ in
+                    self.expandObserver = NotificationCenter.default.addObserver(
+                        forName: NSSplitView.didResizeSubviewsNotification, object: svc.splitView, queue: .main) { [weak self] _ in
                         MainActor.assumeIsolated {
-                            guard items.contains(where: { !$0.isCollapsed }) else { return }
-                            if let o = expandObserver { NotificationCenter.default.removeObserver(o); expandObserver = nil }
+                            guard let self, items.contains(where: { !$0.isCollapsed }) else { return }
+                            if let o = self.expandObserver { NotificationCenter.default.removeObserver(o); self.expandObserver = nil }
                             onColumnShown()
                         }
                     }
@@ -214,7 +216,7 @@ enum FocusModeColumns {
         }
     }
 
-    private static var dividers: [CGFloat] = []
+    private var dividers: [CGFloat] = []
 
     private static func splitController(in view: NSView) -> NSSplitViewController? {
         if let sv = view as? NSSplitView, let c = sv.delegate as? NSSplitViewController { return c }

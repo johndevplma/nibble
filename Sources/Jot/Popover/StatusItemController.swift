@@ -2,10 +2,32 @@ import AppKit
 import JotCore
 import SwiftUI
 
-/// What the popover is showing. Separate from the main window's selection.
+/// What the popover is showing: its own workspace (persisted) and open note, independent of
+/// the main windows.
 @MainActor @Observable
-final class PopoverState {
+final class PopoverState: WorkspaceSurface {
+    unowned let app: AppModel
     var document: NoteDocument?
+    var workspaceID: UUID? {
+        didSet { app.defaults.set(workspaceID?.uuidString, forKey: Self.defaultsKey) }
+    }
+    let columns = ColumnCommandState()
+
+    static let defaultsKey = "jot.popoverWorkspaceID"
+
+    init(app: AppModel) {
+        self.app = app
+        // Upgrade: start on the old app-wide selection.
+        workspaceID = app.defaults.string(forKey: Self.defaultsKey).flatMap(UUID.init(uuidString:))
+            ?? app.store.legacyCurrentWorkspaceID
+    }
+
+    func selectWorkspace(_ id: UUID) { workspaceID = id }
+
+    /// ⌘1–⌘9 in the popover.
+    func selectWorkspace(atIndex i: Int) {
+        if let id = store.workspaceID(atIndex: i) { workspaceID = id }
+    }
 }
 
 /// Menu bar status item + popover. The popover lists notes and edits note text with the
@@ -16,10 +38,11 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let popover = NSPopover()
     private var appearanceObservation: NSKeyValueObservation?
-    let state = PopoverState()
+    let state: PopoverState
 
     init(model: AppModel) {
         self.model = model
+        state = model.popover
         super.init()
         if let button = statusItem.button {
             button.image = Self.glyph()
@@ -40,7 +63,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] app, _ in
             MainActor.assumeIsolated { self?.popover.appearance = app.effectiveAppearance }
         }
-        // Close when Jot stops being the active app (Cmd-Tab, clicking another app). The transient
+        // Close when Nibble stops being the active app (Cmd-Tab, clicking another app). The transient
         // behavior alone missed this after a menu had been open in the popover.
         resignObserver = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification,
                                                                 object: nil, queue: .main) { [weak self] _ in
@@ -68,6 +91,20 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         DistributedNotificationCenter.default().addObserver(forName: Notification.Name("jot.test.settings"),
                                                             object: suite, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.openSettings() }
+        }
+        // `jot.test.removeLastWorkspace`: removes the last workspace like the switcher's "Remove…"
+        // (background automation can't open that SwiftUI menu).
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("jot.test.removeLastWorkspace"),
+                                                            object: suite, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let ws = self.model.store.workspaces.last else { return }
+                self.model.removeWorkspace(ws)
+            }
+        }
+        // `jot.test.closeMainWindows`: closes every main window like its close button.
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("jot.test.closeMainWindows"),
+                                                            object: suite, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.model.windows.forEach { $0.window?.performClose(nil) } }
         }
         // `jot.test.backdrop`: a plain window right under the shown popover; capturing it shows the
         // popover composited on top (automation can't capture the popover window itself).
@@ -119,10 +156,10 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private static func glyph() -> NSImage? {
         if let img = NSImage(named: "StatusGlyph") {
             img.isTemplate = true
-            img.accessibilityDescription = "Jot"
+            img.accessibilityDescription = "Nibble"
             return img
         }
-        return NSImage(systemSymbolName: "note.text", accessibilityDescription: "Jot")
+        return NSImage(systemSymbolName: "note.text", accessibilityDescription: "Nibble")
     }
 
     @objc func togglePopover(_ sender: Any?) {

@@ -2,14 +2,15 @@ import AppKit
 import JotCore
 import SwiftUI
 
-/// Sidebar (system glass): workspace switcher, All Notes, the workspace folder tree, Trash.
+/// The one sidebar (system glass): workspace switcher, then All Notes, Trash and the folder
+/// tree in one section, then the notes in the selected scope (or search results / Trash items).
 struct SidebarView: View {
-    let model: AppModel
+    let model: WindowModel
     private var actions: MainActions { model.mainActions }
     private var store: NoteStore { model.store }
 
     var body: some View {
-        let ws = store.currentWorkspace
+        let ws = model.currentWorkspace
         // No List selection: the system draws sidebar selection in the system accent color
         // (and grey when inactive). Rows draw their own accent pill instead.
         List {
@@ -18,19 +19,23 @@ struct SidebarView: View {
                 Section {
                     SidebarRow(title: "All Notes", symbol: "note.text", item: .allNotes, model: model,
                                badge: Self.noteCount(nodes))
-                }
-                Section("Folders") {
-                    FolderTreeRow(name: ws.name, url: ws.url, children: nodes, isRoot: true, model: model)
-                }
-                Section {
                     SidebarRow(title: "Trash", symbol: "trash", item: .trash, model: model)
                         .contextMenu {
                             Button("Empty Trash…") { actions.confirmEmptyTrash = true }
                         }
+                    FolderTreeRow(name: ws.name, url: ws.url, children: nodes, isRoot: true, model: model)
+                }
+                Section {
+                    if model.showingTrash, model.searchText.isEmpty {
+                        TrashListView(model: model)
+                    } else {
+                        NoteListView(model: model)
+                    }
                 }
             }
         }
         .listStyle(.sidebar)
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .safeAreaInset(edge: .top, spacing: 0) {
             WorkspaceSwitcher(model: model)
                 .padding(.horizontal, 10)
@@ -49,7 +54,7 @@ struct SidebarView: View {
     }
 
     private var removeTitle: String {
-        "Remove “\(actions.workspaceToRemove?.name ?? "")” from Jot?"
+        "Remove “\(actions.workspaceToRemove?.name ?? "")” from Nibble?"
     }
 
     static func noteCount(_ nodes: [TreeNode]) -> Int {
@@ -67,7 +72,7 @@ struct SidebarRow: View {
     let title: String
     let symbol: String
     let item: SidebarItem
-    let model: AppModel
+    let model: WindowModel
     var badge: Int? = nil
 
     var body: some View {
@@ -92,14 +97,14 @@ struct SidebarRow: View {
 
 extension View {
     /// Click to select; the selected row gets an accent pill with OnAccent text and icon.
-    func sidebarSelectable(_ item: SidebarItem, model: AppModel) -> some View {
+    func sidebarSelectable(_ item: SidebarItem, model: WindowModel) -> some View {
         modifier(SidebarSelectable(item: item, model: model))
     }
 }
 
 struct SidebarSelectable: ViewModifier {
     let item: SidebarItem
-    let model: AppModel
+    let model: WindowModel
 
     func body(content: Content) -> some View {
         let selected = model.mainActions.isSelected(model, item)
@@ -125,7 +130,7 @@ struct FolderTreeRow: View {
     let url: URL
     let children: [TreeNode]
     var isRoot = false
-    let model: AppModel
+    let model: WindowModel
 
     private var actions: MainActions { model.mainActions }
     private var subfolders: [FolderItem] { children.compactMap { if case .folder(let f) = $0 { return f }; return nil } }
@@ -192,7 +197,7 @@ struct FolderTreeRow: View {
 
 /// Current workspace (accent dot + name) as a menu: switch (⌘1–⌘9), color, add, reorder, remove.
 struct WorkspaceSwitcher: View {
-    let model: AppModel
+    let model: WindowModel
 
     var body: some View {
         let actions = model.mainActions
@@ -203,8 +208,8 @@ struct WorkspaceSwitcher: View {
                                onRemove: { actions.workspaceToRemove = $0 })
         } label: {
             HStack(spacing: 8) {
-                AccentDot(accent: model.accent, size: 10)
-                Text(model.store.currentWorkspace?.name ?? "Choose Workspace")
+                AccentDot(color: model.accentColor, name: model.accentName, size: 10)
+                Text(model.currentWorkspace?.name ?? "Choose Workspace")
                     .font(.headline)
                     .foregroundStyle(.primary)
                     .lineLimit(1).truncationMode(.tail)
@@ -222,6 +227,6 @@ struct WorkspaceSwitcher: View {
         .menuIndicator(.hidden)
         .focusEffectDisabled()
         .help("Switch workspace (⌘1–⌘9)")
-        .accessibilityLabel("Workspace: \(model.store.currentWorkspace?.name ?? "none")")
+        .accessibilityLabel("Workspace: \(model.currentWorkspace?.name ?? "none")")
     }
 }
