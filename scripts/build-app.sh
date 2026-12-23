@@ -5,8 +5,8 @@
 set -e
 cd "$(dirname "$0")/.."
 CONFIG=${CONFIG:-debug}
-swift build -c $CONFIG --product Jot
-BIN=$(swift build -c $CONFIG --show-bin-path)/Jot
+swift build -c $CONFIG --product Nibble
+BIN=$(swift build -c $CONFIG --show-bin-path)/Nibble
 OUTDIR=$PWD/${OUT:-build}   # absolute: actool resolves relative paths elsewhere
 APP=$OUTDIR/Nibble.app
 rm -rf "$APP"
@@ -31,5 +31,9 @@ for key in CFBundleIconName CFBundleIconFile; do
   /usr/libexec/PlistBuddy -c "Delete :$key" $APP/Contents/Info.plist >/dev/null 2>&1 || true
   /usr/libexec/PlistBuddy -c "Add :$key string $val" $APP/Contents/Info.plist
 done
-codesign --force --sign - $APP >/dev/null 2>&1
+# Hardened runtime: other programs can't inject code into Nibble and use its access to your files.
+# SIGN_ID="Developer ID Application: …" signs a build for other people (it also needs notarizing).
+SIGN_ID=${SIGN_ID:--}
+[[ $SIGN_ID == - ]] && STAMP=(--timestamp=none) || STAMP=(--timestamp)
+codesign --force --options runtime $STAMP --sign "$SIGN_ID" $APP
 echo "$APP"
