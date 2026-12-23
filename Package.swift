@@ -2,18 +2,18 @@
 import PackageDescription
 
 let package = Package(
-    name: "Jot",
+    name: "Nibble",
     platforms: [.macOS(.v26)],
     products: [
-        .executable(name: "Jot", targets: ["Jot"]),
+        .executable(name: "Nibble", targets: ["Nibble"]),
     ],
     targets: [
         // Foundation-only: Markdown line/inline model, edit commands, note store.
-        .target(name: "JotCore", swiftSettings: [.swiftLanguageMode(.v5)]),
+        .target(name: "NibbleCore", swiftSettings: [.swiftLanguageMode(.v5)]),
         // AppKit: shared styling engine + text view used by editor and popover.
-        .target(name: "JotEditor", dependencies: ["JotCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
-        .executableTarget(name: "Jot", dependencies: ["JotCore", "JotEditor"], swiftSettings: [.swiftLanguageMode(.v5)]),
-        .testTarget(name: "JotCoreTests", dependencies: ["JotCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
-        .testTarget(name: "JotEditorTests", dependencies: ["JotEditor", "JotCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
+        .target(name: "NibbleEditor", dependencies: ["NibbleCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
+        .executableTarget(name: "Nibble", dependencies: ["NibbleCore", "NibbleEditor"], swiftSettings: [.swiftLanguageMode(.v5)]),
+        .testTarget(name: "NibbleCoreTests", dependencies: ["NibbleCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
+        .testTarget(name: "NibbleEditorTests", dependencies: ["NibbleEditor", "NibbleCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
     ]
 )
