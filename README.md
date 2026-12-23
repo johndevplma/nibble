@@ -126,6 +126,6 @@ A normal build has no verified developer. On another Mac, macOS blocks it until 
 
 Build on an Apple silicon Mac; the app runs only on the kind of chip it was built on.
 
-## Credits
+## License
 
-Nibble includes the JetBrains Mono Nerd Font, under the [SIL Open Font License](Resources/Fonts/OFL.txt).
+Nibble is available under the [MIT License](LICENSE). The JetBrains Mono Nerd Font it includes has its own license, the [SIL Open Font License](Resources/Fonts/OFL.txt).
