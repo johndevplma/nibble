@@ -2,7 +2,7 @@
 import {computed, ref} from 'vue'
 import {withBase} from 'vitepress'
 import Nib from './Nib.vue'
-import shot from '../../images/nibble.jpg'
+import shot from '../../images/nibble.png'
 
 const release = 'https://github.com/johndevplma/nibble/releases/latest'
 const repo = 'https://github.com/johndevplma/nibble'
@@ -52,7 +52,7 @@ const space = computed(() => spaces[at.value])
         </div>
         <Nib class="hero-nib" />
       </div>
-      <img class="shot" :src="shot" width="1100" height="700" alt="Nibble’s main window, with a list of notes beside an open note about a weekend trip">
+      <img class="shot" :src="shot" width="2200" height="1400" alt="Nibble’s main window, with a list of notes beside an open note about a weekend trip">
     </section>
 
     <section class="ochre bite">
@@ -174,7 +174,7 @@ p { margin-top: 20px; max-width: 34em; } p a { font-weight: 600; text-decoration
 .hero { padding: 84px 0 130px; }
 .hero-in { display: grid; grid-template-columns: 1.75fr 1fr; gap: 40px; align-items: center; }
 .hero-nib { width: 100%; color: #f08c52; transform: rotate(-24deg); }
-.shot { display: block; width: min(1000px, calc(100% - 40px)); height: auto; margin: 72px auto 0; border-radius: 20px; box-shadow: 0 40px 90px rgba(5, 14, 40, .5); }
+.shot { display: block; width: min(1000px, calc(100% - 40px)); height: auto; margin: 72px auto 0; filter: drop-shadow(0 30px 45px rgba(5, 14, 40, .5)); }
 .acts { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 34px; }
 .btn { font-size: 25px; line-height: 1; padding: 19px 32px 21px; border-radius: 40px; background: #f08c52; color: #14224a; transition: transform .16s ease-out; }
 .btn:active { transform: scale(.96); } @media (hover: hover) { .btn:hover { transform: translateY(-3px) rotate(-1deg); } }
@@ -215,7 +215,7 @@ footer { background: #14224a; color: #c9d4f0; padding: 34px 0; font-size: 16px; 
 @media (max-width: 820px) {
   section { padding: 80px 0 120px; } .hero { padding: 48px 0 100px; }
   .two { grid-template-columns: minmax(0, 1fr); gap: 48px; } .flip > :first-child { order: 0; }
-  .hero-in { grid-template-columns: minmax(0, 1fr); gap: 0; } .hero-nib { width: 190px; order: -1; margin: -10px 0 -10px -14px; } .shot { margin-top: 52px; border-radius: 12px; }
+  .hero-in { grid-template-columns: minmax(0, 1fr); gap: 0; } .hero-nib { width: 190px; order: -1; margin: -10px 0 -10px -14px; } .shot { margin-top: 52px; }
   .picks { gap: 10px; } .key { min-width: 54px; height: 54px; padding: 0 8px; font-size: 19px; }
   .cols { font-size: 13px; min-height: 0; } .cols .title { padding-left: 18px; } .col { padding-left: 10px; } .col:first-child { padding-left: 18px; } .app { grid-template-columns: 120px minmax(0, 1fr); font-size: 14px; } .body { padding: 26px 16px; }
 }
