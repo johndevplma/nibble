@@ -10,7 +10,7 @@
 
 </div>
 
-![Nibble's main window with a note open](docs/images/nibble.jpg)
+![Nibble's main window with a note open](docs/images/nibble.png)
 
 Nibble is a small, fast place to write things down. It's free, and there's nothing to sign up for.
 
