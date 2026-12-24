@@ -1,0 +1,27 @@
+{
+  "name": "nibble-promo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "fonts": "cp ../Resources/Fonts/JetBrainsMonoNerdFont-Regular.ttf ../Resources/Fonts/JetBrainsMonoNerdFont-Bold.ttf ../Resources/Fonts/JetBrainsMonoNerdFont-Italic.ttf public/",
+    "audio": "npm run fonts && node scripts/make-audio.ts",
+    "studio": "remotion studio src/index.tsx",
+    "check": "tsc",
+    "bundle": "remotion bundle src/index.tsx --out-dir out/bundle",
+    "render:wide": "remotion render out/bundle Wide out/nibble-promo-16x9.mp4",
+    "render:tall": "remotion render out/bundle Tall out/nibble-promo-9x16.mp4",
+    "render": "npm run audio && npm run bundle && npm run render:wide && npm run render:tall"
+  },
+  "dependencies": {
+    "@fontsource/bagel-fat-one": "5.3.1",
+    "@remotion/cli": "4.0.551",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.551"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.4",
+    "typescript": "5.9.3"
+  }
+}
