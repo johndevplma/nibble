@@ -26,7 +26,7 @@ const Pill: React.FC<{children: React.ReactNode; grow?: boolean}> = ({children, 
 );
 
 export type Note = {title: string; body: string; folder: string; time: string};
-/** Nibble's main window, redrawn at any size (compare docs/images/nibble.jpg). */
+/** Nibble's main window, redrawn at any size (compare docs/images/nibble.png). */
 export const Window: React.FC<{w: number; h: number; accent: string; workspace: string; notes: Note[]; folders: string[]; sidebar?: boolean; selected?: number; children: React.ReactNode}> =
   ({w, h, accent, workspace, notes, folders, sidebar = true, selected = 0, children}) => (
     <div style={{width: w, height: h, borderRadius: 22, overflow: 'hidden', background: PAPER, display: 'flex', fontFamily: UI, color: INK, fontSize: 13, boxShadow: '0 34px 70px rgba(15,20,50,.32), 0 0 0 1px rgba(15,20,50,.16)'}}>
